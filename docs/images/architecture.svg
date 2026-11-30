@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="620" viewBox="0 0 980 620" font-family="-apple-system,Segoe UI,PingFang SC,Microsoft YaHei,sans-serif">
+  <defs>
+    <linearGradient id="gBrand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b6cff"/><stop offset="1" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#98a2b3"/>
+    </marker>
+  </defs>
+
+  <rect width="980" height="620" fill="#f6f7fb"/>
+  <text x="490" y="38" text-anchor="middle" font-size="21" font-weight="700" fill="#101828">HappyFeedback · 交互架构</text>
+  <text x="490" y="58" text-anchor="middle" font-size="11" fill="#667085">一行 script 嵌入 · 反馈者角色 · 元素圈选 · 证据链 · 积分 / Webhook · AI 修复闭环</text>
+
+  <!-- 左：宿主系统 -->
+  <rect x="24" y="92" width="200" height="330" rx="14" fill="#fff" stroke="#eaecf0"/>
+  <text x="124" y="118" text-anchor="middle" font-size="13" font-weight="700" fill="#101828">接入系统（任意网站）</text>
+  <g font-size="11.5" fill="#344054">
+    <rect x="42" y="132" width="164" height="26" rx="8" fill="#f2f4ff"/><text x="124" y="149" text-anchor="middle">offerkiller</text>
+    <rect x="42" y="164" width="164" height="26" rx="8" fill="#f2f4ff"/><text x="124" y="181" text-anchor="middle">meet_livekit</text>
+    <rect x="42" y="196" width="164" height="26" rx="8" fill="#f2f4ff"/><text x="124" y="213" text-anchor="middle">resumefilter</text>
+    <rect x="42" y="228" width="164" height="26" rx="8" fill="#f2f4ff"/><text x="124" y="245" text-anchor="middle">offerforge-jobs / 你的站点…</text>
+  </g>
+  <rect x="42" y="268" width="164" height="132" rx="10" fill="#eef4ff" stroke="#c7cdf8"/>
+  <text x="124" y="290" text-anchor="middle" font-size="12" font-weight="700" fill="#3b4bcc">SDK 悬浮球（零依赖单文件）</text>
+  <g font-size="10.5" fill="#3f4a6b">
+    <text x="124" y="310" text-anchor="middle">👤🧭🧪 身份 chips（默认可配）</text>
+    <text x="124" y="327" text-anchor="middle">🎯 圈选：hover 高亮 → 点击锚定</text>
+    <text x="124" y="344" text-anchor="middle">20s 轨迹 / 行为流 / 截图</text>
+    <text x="124" y="361" text-anchor="middle">登录身份自动识别（JWT/端点）</text>
+    <text x="124" y="378" text-anchor="middle">FeedbackWidget.open()/pickElement()</text>
+  </g>
+
+  <!-- 箭头 SDK -> 服务 -->
+  <line x1="224" y1="257" x2="330" y2="257" stroke="#98a2b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="277" y="246" text-anchor="middle" font-size="10" fill="#667085">script 加载 + HTTPS 上报</text>
+
+  <!-- 中：HappyFeedback 服务 -->
+  <rect x="334" y="92" width="330" height="330" rx="14" fill="#fff" stroke="#d9dcf5"/>
+  <rect x="334" y="92" width="330" height="40" rx="14" fill="url(#gBrand)"/>
+  <text x="499" y="118" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">HappyFeedback 服务（FastAPI · :8700）</text>
+  <g font-size="11" fill="#344054">
+    <rect x="352" y="148" width="294" height="34" rx="8" fill="#f8f9fc"/><text x="364" y="169">/widget-sdk/*　SDK 静态直出（热挂载）</text>
+    <rect x="352" y="188" width="294" height="34" rx="8" fill="#f8f9fc"/><text x="364" y="209">/api/v1/widget/public/*　上报：角色/圈选元素/轨迹/截图</text>
+    <rect x="352" y="228" width="294" height="34" rx="8" fill="#f8f9fc"/><text x="364" y="249">清洗与白名单校验（防注入/限流）→ 分诊 P1~P4 · hot</text>
+    <rect x="352" y="268" width="294" height="34" rx="8" fill="#f8f9fc"/><text x="364" y="289">积分账本 GET_LOCK 串行 · RAGFlow 咨询自动答</text>
+    <rect x="352" y="308" width="294" height="34" rx="8" fill="#f8f9fc"/><text x="364" y="329">/admin 管理后台（列表/角色筛选/元素卡片/截图）</text>
+    <rect x="352" y="348" width="294" height="34" rx="8" fill="#f8f9fc"/><text x="364" y="369">HMAC Webhook outbox：重试 + 启动补投 + 增量对账</text>
+  </g>
+
+  <!-- 底中：DB -->
+  <rect x="392" y="452" width="214" height="40" rx="10" fill="#fff8e6" stroke="#f2d598"/>
+  <text x="499" y="477" text-anchor="middle" font-size="12" font-weight="600" fill="#8a6116">MySQL / SQLite（compose 一键）</text>
+  <line x1="499" y1="422" x2="499" y2="448" stroke="#98a2b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- 右：消费方 -->
+  <rect x="700" y="92" width="256" height="180" rx="14" fill="#fff" stroke="#eaecf0"/>
+  <text x="828" y="118" text-anchor="middle" font-size="13" font-weight="700" fill="#101828">人 · 治理</text>
+  <g font-size="11" fill="#344054">
+    <text x="718" y="142">• 按角色分诊：产品需求 / 测试 bug / 用户痛点</text>
+    <text x="718" y="162">• 详情三件套：🎯元素卡片 + 截图 + 轨迹/行为流</text>
+    <text x="718" y="182">• 高频榜 hot 置顶 · 状态流转 · 重投</text>
+    <text x="718" y="210" fill="#8a92a6">p.widget / t.widget 后台</text>
+  </g>
+
+  <rect x="700" y="296" width="256" height="126" rx="14" fill="#fff" stroke="#eaecf0"/>
+  <text x="828" y="322" text-anchor="middle" font-size="13" font-weight="700" fill="#101828">AI · 修复闭环（MCP）</text>
+  <g font-size="11" fill="#344054">
+    <text x="718" y="346">list/get/stats/update/export 五工具</text>
+    <text x="718" y="366">get_feedback 返回 selector → 直接定位代码</text>
+    <text x="718" y="386">修完回写 resolved（[agent] 前缀留痕）</text>
+    <text x="718" y="406" fill="#8a92a6">ZCode / Claude Code / Codex</text>
+  </g>
+
+  <line x1="664" y1="182" x2="696" y2="182" stroke="#98a2b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="664" y1="359" x2="696" y2="359" stroke="#98a2b3" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- 底部流程条 -->
+  <rect x="24" y="524" width="932" height="66" rx="12" fill="#101828"/>
+  <g font-size="11.5" fill="#e6e9f2">
+    <text x="44" y="550" font-weight="700" fill="#fff">用户动线</text>
+    <text x="110" y="550">选身份 → 🎯圈选元素（hover高亮·点击锚定）→ 写一句 → 提交（自动带轨迹/截图/行为流）→ 分诊P1~P4 → 积分到账 + Webhook 通知你的系统 → AI 拿 selector 修 bug → 回写 resolved</text>
+    <text x="110" y="572" fill="#9aa3b8">Sentry 式接入：&lt;script src="…/widget-sdk/feedback-widget.js" data-project-key="my-app" data-default-role="tester" defer&gt;&lt;/script&gt;</text>
+  </g>
+</svg>

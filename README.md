@@ -19,6 +19,25 @@ Sentry 式嵌入式用户反馈插件（前后端一体，MIT）—— 一行 `<
 
 **[→ 完整接入文档 docs/EMBED.md（5 分钟接入 + 属性表 + 框架示例）](docs/EMBED.md)**
 
+## 🖼️ 一图看懂 & 真实截图
+
+**交互架构图**
+
+![architecture](docs/images/architecture.svg)
+
+**元素圈选交互（真实录屏 GIF）**——选身份 → 🎯悬停高亮 → 点击锚定 → 提交：
+
+![demo](docs/images/demo-element-picker.gif)
+
+| 管理后台登录 | 反馈列表（角色列 + 🎯标记） | 详情·圈选元素卡片 |
+|---|---|---|
+| ![login](docs/images/01-login.png) | ![list](docs/images/02-admin-list.png) | ![detail](docs/images/03-detail-element.png) |
+
+| 面板·身份与圈选 | 圈选中·高亮提示 | 已锚定元素 | 提交成功 |
+|---|---|---|---|
+| ![panel](docs/images/04-panel-roles.png) | ![pick](docs/images/05-pick-highlight.png) | ![chip](docs/images/06-picked-chip.png) | ![done](docs/images/07-submitted.png) |
+
+
 ## 快速开始
 
 ```bash

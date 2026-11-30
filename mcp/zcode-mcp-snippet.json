@@ -1,0 +1,15 @@
+{
+  "_说明": "把本片段合并进 ZCode / Claude Code / Codex 的 MCP 配置（stdio 格式通用）。agent_key 与 main/feedback-backend/config.yaml 的 widget.agent_key 一致；跨机访问把 FEEDBACK_BASE_URL 换成 https://t.feedback.new123.vip:8443（测试）或 https://p.feedback.new123.vip:8443（生产）。",
+  "mcpServers": {
+    "feedback-widget": {
+      "command": "python",
+      "args": [
+        "E:/code/learn_p/xiaozhi-esp32-server/main/feedback-widget/mcp/feedback_mcp_server.py"
+      ],
+      "env": {
+        "FEEDBACK_BASE_URL": "http://localhost:8007",
+        "WIDGET_AGENT_KEY": "wak_YOUR_AGENT_KEY"
+      }
+    }
+  }
+}

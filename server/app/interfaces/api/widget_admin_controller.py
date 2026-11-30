@@ -1,0 +1,281 @@
+"""反馈插件 Widget 后台管理接口 - 需要 JWT，仅 super_admin"""
+
+import re
+from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.application.widget_feedback_service import (
+    WidgetError,
+    feedback_to_dict,
+    list_feedbacks,
+    project_to_dict,
+    update_feedback,
+)
+from app.application.widget_reward_dispatcher import resend_failed_event
+from app.infrastructure.persistence.database import get_session
+from app.infrastructure.persistence.models import (
+    WidgetFeedbackModel,
+    WidgetProjectModel,
+    WidgetRewardEventModel,
+)
+from app.interfaces.api.auth import get_current_user
+from app.shared.utils import generate_id
+
+router = APIRouter(prefix="/widget", tags=["反馈插件-管理"])
+
+
+def _require_super_admin(current_user: dict) -> None:
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="仅平台管理员可访问反馈插件数据")
+
+
+def _http(e: WidgetError) -> HTTPException:
+    return HTTPException(status_code=e.status_code, detail=e.detail)
+
+
+# ---- Request Models ----
+
+class WidgetProjectUpsertRequest(BaseModel):
+    name: str = Field(..., description="项目显示名")
+    projectKey: Optional[str] = Field(None, description="项目标识，不传自动生成")
+    allowedOrigins: Optional[list] = Field(None, description="来源白名单，空=不限制")
+    rewardPointsPerFeedback: int = Field(10, description="每条反馈奖励积分")
+    rewardRequiresUser: bool = Field(True, description="必须绑定用户ID才发分")
+    rewardCallbackUrl: Optional[str] = Field(None, description="收奖回调地址")
+    rewardCallbackSecret: Optional[str] = Field(None, description="验签密钥，不传自动生成")
+    ragflowChatId: Optional[str] = Field(None, description="RAGFlow 问答助手ID")
+    enabled: bool = Field(True)
+    remark: Optional[str] = Field(None)
+
+
+class WidgetFeedbackPatchRequest(BaseModel):
+    status: Optional[str] = Field(None, description="pending/triaged/resolved/wontfix/spam")
+    priority: Optional[str] = Field(None, description="P1~P4")
+    adminNote: Optional[str] = Field(None, description="处理说明")
+
+
+def _slugify(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9_]+", "-", str(name).lower()).strip("-_")
+    return slug or "project"
+
+
+def _get_project_or_404(session: Session, project_id: str) -> WidgetProjectModel:
+    p = session.query(WidgetProjectModel).filter(WidgetProjectModel.id == project_id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return p
+
+
+# ---- 项目管理 ----
+
+@router.get("/projects")
+async def list_widget_projects(
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    _require_super_admin(current_user)
+    rows = session.query(WidgetProjectModel).order_by(WidgetProjectModel.create_date.desc()).all()
+    return {"data": {"list": [project_to_dict(p, include_secret=True) for p in rows]}}
+
+
+@router.post("/projects")
+async def create_widget_project(
+    body: WidgetProjectUpsertRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    _require_super_admin(current_user)
+    key = (body.projectKey or "").strip() or _slugify(body.name)
+    key = re.sub(r"[^a-z0-9_-]", "", key)[:64]
+    if not key:
+        raise HTTPException(status_code=422, detail="projectKey 无效")
+    if session.query(WidgetProjectModel).filter(WidgetProjectModel.project_key == key).first():
+        raise HTTPException(status_code=409, detail=f"projectKey 已存在: {key}")
+
+    import secrets as _secrets
+
+    project = WidgetProjectModel(
+        id=generate_id(),
+        project_key=key,
+        name=body.name.strip()[:128],
+        allowed_origins=[str(o).strip() for o in (body.allowedOrigins or []) if str(o).strip()] or None,
+        reward_points_per_feedback=max(0, int(body.rewardPointsPerFeedback or 0)),
+        reward_requires_user=1 if body.rewardRequiresUser else 0,
+        reward_callback_url=(body.rewardCallbackUrl or "").strip()[:512] or None,
+        reward_callback_secret=(body.rewardCallbackSecret or "").strip()[:128] or f"whsec_{_secrets.token_hex(16)}",
+        ragflow_chat_id=(body.ragflowChatId or "").strip()[:128] or None,
+        enabled=1 if body.enabled else 0,
+        remark=(body.remark or "").strip()[:255] or None,
+    )
+    session.add(project)
+    session.commit()
+    return {"data": project_to_dict(project, include_secret=True)}
+
+
+@router.put("/projects/{project_id}")
+async def update_widget_project(
+    project_id: str,
+    body: WidgetProjectUpsertRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    _require_super_admin(current_user)
+    project = _get_project_or_404(session, project_id)
+    project.name = body.name.strip()[:128] or project.name
+    if body.projectKey and body.projectKey.strip() and body.projectKey.strip() != project.project_key:
+        new_key = re.sub(r"[^a-z0-9_-]", "", body.projectKey.strip())[:64]
+        exists = session.query(WidgetProjectModel).filter(
+            WidgetProjectModel.project_key == new_key,
+            WidgetProjectModel.id != project.id,
+        ).first()
+        if exists:
+            raise HTTPException(status_code=409, detail=f"projectKey 已存在: {new_key}")
+        project.project_key = new_key
+    project.allowed_origins = [str(o).strip() for o in (body.allowedOrigins or []) if str(o).strip()] or None
+    project.reward_points_per_feedback = max(0, int(body.rewardPointsPerFeedback or 0))
+    project.reward_requires_user = 1 if body.rewardRequiresUser else 0
+    project.reward_callback_url = (body.rewardCallbackUrl or "").strip()[:512] or None
+    if body.rewardCallbackSecret is not None:
+        project.reward_callback_secret = body.rewardCallbackSecret.strip()[:128] or None
+    project.ragflow_chat_id = (body.ragflowChatId or "").strip()[:128] or None
+    project.enabled = 1 if body.enabled else 0
+    project.remark = (body.remark or "").strip()[:255] or None
+    session.commit()
+    return {"data": project_to_dict(project, include_secret=True)}
+
+
+# ---- 反馈列表与流转 ----
+
+@router.get("/feedbacks")
+async def list_widget_feedbacks(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    project_key: Optional[str] = Query(None, alias="project_key"),
+    status: Optional[str] = Query(None),
+    problem_type: Optional[str] = Query(None, alias="problem_type"),
+    reporter_role: Optional[str] = Query(None, alias="reporter_role"),
+    priority: Optional[str] = Query(None),
+    hot: Optional[int] = Query(None),
+    keyword: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    _require_super_admin(current_user)
+    try:
+        result = list_feedbacks(
+            session, page, page_size,
+            project_key=project_key, status=status, problem_type=problem_type,
+            reporter_role=reporter_role,
+            priority=priority, hot=hot, keyword=keyword,
+        )
+    except WidgetError as e:
+        raise _http(e)
+
+    project_ids = {r.project_id for r in result["list"]}
+    project_map = {}
+    if project_ids:
+        for p in session.query(WidgetProjectModel).filter(WidgetProjectModel.id.in_(project_ids)).all():
+            project_map[p.id] = p
+    return {
+        "data": {
+            "total": result["total"],
+            "list": [
+                {**feedback_to_dict(r), "projectKey": project_map[r.project_id].project_key,
+                 "projectName": project_map[r.project_id].name}
+                for r in result["list"]
+            ],
+        }
+    }
+
+
+@router.get("/feedbacks/{feedback_id}")
+async def get_widget_feedback(
+    feedback_id: str,
+    include_screenshot: bool = Query(False, alias="include_screenshot"),
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    _require_super_admin(current_user)
+    fb = session.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.id == feedback_id).first()
+    if not fb:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    events = session.query(WidgetRewardEventModel).filter(
+        WidgetRewardEventModel.feedback_id == feedback_id
+    ).all()
+    from app.application.widget_feedback_service import get_behavior_events
+
+    return {
+        "data": {
+            **feedback_to_dict(fb, include_trajectory=True, include_screenshot=include_screenshot),
+            "behaviorEvents": get_behavior_events(session, fb),
+            "rewardEvents": [
+                {
+                    "eventId": ev.event_id,
+                    "status": ev.status,
+                    "attempts": ev.attempts,
+                    "lastError": ev.last_error,
+                    "createDate": ev.create_date.isoformat(timespec="seconds") if ev.create_date else None,
+                }
+                for ev in events
+            ],
+        }
+    }
+
+
+@router.patch("/feedbacks/{feedback_id}")
+async def patch_widget_feedback(
+    feedback_id: str,
+    body: WidgetFeedbackPatchRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    _require_super_admin(current_user)
+    try:
+        fb = update_feedback(
+            session, feedback_id,
+            status=body.status, priority=body.priority, admin_note=body.adminNote,
+        )
+    except WidgetError as e:
+        raise _http(e)
+    return {"data": feedback_to_dict(fb)}
+
+
+@router.post("/feedbacks/{feedback_id}/resend-reward")
+async def resend_widget_reward(
+    feedback_id: str,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    """手动重投该反馈的发奖通知（后台任务执行，立即返回）"""
+    _require_super_admin(current_user)
+    events = session.query(WidgetRewardEventModel).filter(
+        WidgetRewardEventModel.feedback_id == feedback_id
+    ).all()
+    if not events:
+        raise HTTPException(status_code=404, detail="该反馈没有发奖通知记录")
+    pending = [ev.event_id for ev in events if ev.status != "success"]
+    for event_id in pending:
+        background_tasks.add_task(resend_failed_event, event_id)
+    return {"data": {"resending": pending}}
+
+
+# ---- 统计 ----
+
+@router.get("/stats")
+async def get_widget_stats(
+    project_key: Optional[str] = Query(None, alias="project_key"),
+    days: int = Query(7, ge=1, le=90),
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    _require_super_admin(current_user)
+    from app.application.widget_feedback_service import get_stats as _stats
+
+    try:
+        return {"data": _stats(session, project_key=project_key, days=days)}
+    except WidgetError as e:
+        raise _http(e)

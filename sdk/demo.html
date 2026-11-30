@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>反馈插件 SDK 演示页</title>
+  <style>
+    body { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; color: #1f2329; }
+    h1 { font-size: 22px; } h2 { font-size: 16px; margin-top: 28px; }
+    .card { border: 1px solid #e5e6eb; border-radius: 10px; padding: 16px; margin: 12px 0; }
+    button { padding: 8px 18px; border-radius: 8px; border: 1px solid #4f7cff; background: #4f7cff; color: #fff; cursor: pointer; margin: 4px 6px 4px 0; font-size: 14px; }
+    button.ghost { background: #fff; color: #4f7cff; }
+    input { padding: 8px; border: 1px solid #e5e6eb; border-radius: 8px; width: 240px; }
+    ol { line-height: 1.9; color: #4e5969; font-size: 14px; }
+    code { background: #f2f3f5; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>反馈插件 SDK 演示页</h1>
+  <div class="card">
+    <b>使用说明：</b>
+    <ol>
+      <li>在页面上随便点几下（下面的按钮、链接），制造操作轨迹</li>
+      <li>点「触发接口 500」会调用一个必失败的接口——验证失败响应片段采集</li>
+      <li>点「console 报错」触发一条 console.error——验证 console 采集</li>
+      <li>点右下角 💬 悬浮球 → 选类型 → 写描述 → 提交</li>
+      <li>到管理后台「反馈插件」页查看这条反馈的轨迹图</li>
+    </ol>
+    <p style="color:#86909c;font-size:13px">项目 key 取 URL 参数 ?key=xxx（默认 demo），需先在后台项目管理里创建。</p>
+  </div>
+
+  <h2>模拟业务操作</h2>
+  <div class="card">
+    <button id="startBtn">▶ 开始面试</button>
+    <button id="failBtn">⚠ 触发接口 500</button>
+    <button id="consoleBtn">💥 触发 console 报错</button>
+    <a href="#section-anchor">锚点链接</a>
+  </div>
+
+  <div class="card">
+    <label>某个输入框（内容不会被采集）：<input id="secretInput" placeholder="随便输入点什么" /></label>
+  </div>
+
+  <script>
+    document.getElementById('failBtn').addEventListener('click', function () {
+      // 故意请求一个不存在的接口 → 404 JSON，验证「失败响应片段采集」（widget 自身接口会被跳过，所以用别的路径）
+      fetch('/api/v1/__demo_not_exist__', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ demo: true }) })
+        .then(function (r) { return r.json(); })
+        .then(function (d) { console.log('接口返回', d); })
+        .catch(function () { });
+    });
+    document.getElementById('consoleBtn').addEventListener('click', function () {
+      var err = new Error('demo: Failed to load interview config');
+      err.stack = 'Error: demo: Failed to load interview config\n    at startInterview (demo.html:41:11)';
+      console.error(err.message, err);
+    });
+    document.getElementById('startBtn').addEventListener('click', function () {
+      console.log('开始面试（无接口）');
+    });
+
+    // 项目 key 支持 URL 参数覆盖
+    var key = new URLSearchParams(location.search).get('key') || 'demo';
+    var s = document.createElement('script');
+    s.src = '/widget-sdk/feedback-widget.js';
+    s.setAttribute('data-project-key', key);
+    document.body.appendChild(s);
+  </script>
+</body>
+</html>

@@ -1,0 +1,1135 @@
+/*!
+ * feedback-widget.js — Sentry 式嵌入式用户反馈插件（零依赖单文件，无构建）
+ *
+ * 接入（一行）：
+ *   <script src="https://t.feedback.new123.vip:8443/widget-sdk/feedback-widget.js"
+ *           data-project-key="offerkiller" defer></script>
+ *
+ * 可选属性：
+ *   data-api-base      上报地址 origin（默认 = 本脚本自身的域名，跨站嵌入无需配置）
+ *   data-user-id       宿主系统用户 ID（也可运行时调 FeedbackWidget.identify(id)）
+ *   data-position      悬浮球位置 br/bl/tr/tl（默认 br）
+ *   data-accent        主题色（默认 #4f7cff）
+ *   data-net-snippet   失败接口响应体片段采集，"off" 关闭（默认开）
+ *   data-console-error console.error 采集，"off" 关闭（默认开）
+ *   data-auto          是否自动显示悬浮球，"off" 关闭（默认开；宿主可自行调 open()）
+ *
+ * 全局 API：FeedbackWidget.open() / close() / identify(id) / setContact(c) / destroy()
+ *
+ * 隐私红线：不采集任何输入框内容、不采集请求体；接口只在失败时记录响应体片段并脱敏。
+ */
+(function () {
+  'use strict';
+  if (window.__feedbackWidgetLoaded) return;
+  window.__feedbackWidgetLoaded = true;
+
+  // ================== 配置 ==================
+  var script = document.currentScript ||
+    (function () {
+      var list = document.querySelectorAll('script[src*="feedback-widget"]');
+      return list[list.length - 1] || null;
+    })();
+
+  function attr(name, fallback) {
+    var v = script && script.getAttribute(name);
+    return v === null || v === undefined || v === '' ? fallback : v;
+  }
+
+  function deriveApiBase() {
+    try { return new URL(script.src).origin; } catch (e) { return location.origin; }
+  }
+
+  var cfg = {
+    projectKey: attr('data-project-key', ''),
+    apiBase: String(attr('data-api-base', '') || deriveApiBase()).replace(/\/+$/, ''),
+    position: attr('data-position', 'br'),
+    accent: attr('data-accent', '#4f7cff'),
+    netSnippet: attr('data-net-snippet', 'on') !== 'off',
+    consoleError: attr('data-console-error', 'on') !== 'off',
+    auto: attr('data-auto', 'on') !== 'off',
+    // ---- 用户身份自动识别（免接线拿 host_user_id，积分才能对上人）----
+    userProvider: attr('data-user-provider', ''),   // 宿主函数点路径，如 "window.getCurrentUser"，返回 id 或 {id,...}
+    userEndpoint: attr('data-user-endpoint', ''),   // 同域用户端点，如 "/api/v1/auth/me"（GET，自动带 cookie）
+    userIdField: attr('data-user-id-field', ''),    // 端点响应里 id 字段路径（如 "data.uid"），空=自动找
+    userKeys: attr('data-user-keys', ''),           // 追加探测的 localStorage 键（逗号分隔）
+    userGlobal: attr('data-user-global', ''),       // 追加探测的 window 变量名（逗号分隔）
+    // ---- 增强采集（默认关，测试阶段开启；服务端 config 同样下发 behaviorEnabled/screenshotEnabled）----
+    behavior: attr('data-behavior', 'auto'),        // on=始终开 off=关 auto=跟随服务端 config
+    screenshot: attr('data-screenshot', 'auto'),    // on/off/auto：提交瞬间自动截图（懒加载 html2canvas）
+    defaultRole: (attr('data-default-role', 'user') || 'user').toLowerCase(),  // 默认反馈者身份 user/pm/tester
+  };
+  if (!cfg.projectKey) {
+    console.warn('[FeedbackWidget] 缺少 data-project-key，插件未启动');
+    return;
+  }
+
+  var PROBLEM_TYPES = [
+    { value: 'bug', label: 'Bug', icon: '🐛' },
+    { value: 'suggestion', label: '建议', icon: '💡' },
+    { value: 'experience', label: '体验', icon: '😖' },
+    { value: 'question', label: '咨询', icon: '❓' },
+    { value: 'other', label: '其他', icon: '📝' },
+  ];
+
+  var PROBLEM_TYPE_LABELS = {
+    bug: 'Bug', suggestion: '建议', experience: '体验', question: '咨询', other: '其他',
+  };
+
+  var REPORTER_ROLES = [
+    { value: 'user', label: '用户', icon: '👤' },
+    { value: 'pm', label: '产品', icon: '🧭' },
+    { value: 'tester', label: '测试', icon: '🧪' },
+  ];
+
+  // ================== 状态 ==================
+  var state = {
+    hostUserId: attr('data-user-id', '') || null,
+    userSource: attr('data-user-id', '') ? 'manual' : null,  // manual/provider/endpoint/jwt/localstorage/global
+    contact: null,
+    selectedType: 'bug',
+    selectedRole: null,     // user/pm/tester（构建 UI 时取 cfg.defaultRole）
+    pickedElement: null,    // 🎯 圈选的目标元素 {tag,text,selector,rect,pageUrl}
+    config: null,          // /public/config 返回
+    submitting: false,
+    sessionId: (function () {
+      // SDK 页面会话：同一标签页存活期间共享（关联会话行为流）
+      try {
+        var k = 'fw_session_' + cfg.projectKey;
+        var s = sessionStorage.getItem(k);
+        if (!s) { s = 'sess_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); sessionStorage.setItem(k, s); }
+        return s;
+      } catch (e) { return 'sess_' + Date.now().toString(36); }
+    })(),
+  };
+
+  var LS_FP = 'fw_fp_' + cfg.projectKey;
+  var LS_UID = 'fw_uid_' + cfg.projectKey;
+
+  function getFingerprint() {
+    try {
+      var fp = localStorage.getItem(LS_FP);
+      if (!fp) {
+        fp = 'fp_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        localStorage.setItem(LS_FP, fp);
+      }
+      return fp;
+    } catch (e) { return 'fp_anon'; }
+  }
+
+  function loadPersistedUser() {
+    try {
+      var uid = localStorage.getItem(LS_UID);
+      if (uid) { state.hostUserId = uid; state.userSource = 'manual'; }
+    } catch (e) { /* ignore */ }
+  }
+  loadPersistedUser();
+
+  // ================== 用户身份识别管道（自动认人，积分才能对上账） ==================
+  // 优先级：identify()手动 > provider函数 > userEndpoint端点 > localStorage/JWT > window全局
+  var USER_ID_FIELDS = ['id', 'userId', 'user_id', 'uid', 'sub'];
+  var LS_USER_KEYS = ['ok_token', 'token', 'access_token', 'auth_token', 'jwt', 'userInfo', 'user_info', 'user', 'currentUser', 'loginUser'];
+  var GLOBAL_USER_KEYS = ['currentUser', 'user', 'APP_USER', '__USER__'];
+  var _endpointCache = { t: 0, id: null, source: null };
+  var _userProviderFn = null;
+
+  function pickId(obj, depth) {
+    // 从任意结构里找第一个像用户ID的字段（id/userId/user_id/uid/sub，向下钻3层）
+    if (obj == null || depth > 3) return null;
+    if (typeof obj === 'number' && isFinite(obj)) return String(obj);
+    if (typeof obj === 'string') return obj.trim() ? obj.trim().slice(0, 128) : null;
+    if (typeof obj !== 'object') return null;
+    for (var i = 0; i < USER_ID_FIELDS.length; i++) {
+      var v = obj[USER_ID_FIELDS[i]];
+      if (v !== null && v !== undefined && (typeof v === 'number' || typeof v === 'string')) {
+        var s = String(v).trim();
+        if (s) return s.slice(0, 128);
+      }
+    }
+    for (var k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k) && typeof obj[k] === 'object') {
+        var r = pickId(obj[k], depth + 1);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+
+  function parseJwtPayload(token) {
+    try {
+      var parts = token.split('.');
+      if (parts.length < 2) return null;
+      var b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      var json = decodeURIComponent(escape(atob(b64)));
+      return JSON.parse(json);
+    } catch (e) { return null; }
+  }
+
+  function looksLikeJwt(s) {
+    return typeof s === 'string' && s.length > 20 && s.indexOf('.') > 0 && s[0] !== '{' && s.indexOf(' ') < 0;
+  }
+
+  function _extraKeys(attrName, fallback) {
+    var extra = String(attr(attrName, '') || '').trim();
+    if (!extra) return fallback;
+    return extra.split(',').map(function (s) { return s.trim(); }).filter(Boolean).concat(fallback);
+  }
+
+  function detectFromStorage() {
+    var keys = _extraKeys('data-user-keys', LS_USER_KEYS);
+    for (var i = 0; i < keys.length; i++) {
+      var raw = null;
+      try { raw = localStorage.getItem(keys[i]) || sessionStorage.getItem(keys[i]); } catch (e) { /* ignore */ }
+      if (!raw || typeof raw !== 'string') continue;
+      if (looksLikeJwt(raw)) {
+        var p = parseJwtPayload(raw);
+        var id = p && pickId(p, 0);
+        if (id) return { id: id, source: 'jwt' };
+      } else if (raw.charAt(0) === '{' || raw.charAt(0) === '[') {
+        try {
+          var id2 = pickId(JSON.parse(raw), 0);
+          if (id2) return { id: id2, source: 'localstorage' };
+        } catch (e) { /* ignore */ }
+      } else if (raw.length <= 128 && raw.indexOf(' ') < 0 && !/[<>;"']/.test(raw)) {
+        return { id: raw, source: 'localstorage' };  // 纯 id 字符串
+      }
+    }
+    return null;
+  }
+
+  function detectFromGlobal() {
+    var keys = _extraKeys('data-user-global', GLOBAL_USER_KEYS);
+    for (var i = 0; i < keys.length; i++) {
+      try {
+        var v = window[keys[i]];
+        var id = v && pickId(v, 0);
+        if (id) return { id: id, source: 'global' };
+      } catch (e) { /* ignore */ }
+    }
+    return null;
+  }
+
+  function getProviderFn() {
+    if (_userProviderFn) return _userProviderFn;
+    var path = cfg.userProvider;
+    if (!path) return null;
+    try {
+      var parts = path.replace(/^window\./, '').split('.');
+      var fn = window;
+      for (var i = 0; i < parts.length; i++) { fn = fn && fn[parts[i]]; }
+      return typeof fn === 'function' ? fn : null;
+    } catch (e) { return null; }
+  }
+
+  async function resolveFromEndpoint() {
+    if (!cfg.userEndpoint) return null;
+    var now = Date.now();
+    if (now - _endpointCache.t < 60000) {
+      return _endpointCache.id ? { id: _endpointCache.id, source: _endpointCache.source } : null;
+    }
+    try {
+      var resp = await fetch(cfg.userEndpoint, { credentials: 'include' });
+      if (!resp.ok) { _endpointCache.t = now; return null; }
+      var data = await resp.json();
+      var id = null;
+      if (cfg.userIdField) {
+        var cur = data;
+        var path = cfg.userIdField.split('.');
+        for (var i = 0; i < path.length && cur != null; i++) cur = cur[path[i]];
+        if (cur !== null && cur !== undefined) id = pickId(cur, 0) || String(cur).slice(0, 128);
+      } else {
+        id = pickId(data, 0);
+      }
+      _endpointCache.t = now;
+      _endpointCache.id = id;
+      _endpointCache.source = 'endpoint';
+      return id ? { id: id, source: 'endpoint' } : null;
+    } catch (e) {
+      _endpointCache.t = now;
+      return null;
+    }
+  }
+
+  // 每次打开面板实时解析（登录态变化自动跟随）；identify() 手动设置的不覆盖
+  async function resolveUser() {
+    if (state.hostUserId && state.userSource === 'manual') return state.hostUserId;
+    var found = null;
+    var fn = getProviderFn();
+    if (fn) {
+      try {
+        var id = pickId(fn(), 0);
+        if (id) found = { id: id, source: 'provider' };
+      } catch (e) { /* ignore */ }
+    }
+    if (!found) found = await resolveFromEndpoint();
+    if (!found) found = detectFromStorage();
+    if (!found) found = detectFromGlobal();
+    if (found) {
+      if (state.hostUserId !== found.id) {
+        state.hostUserId = found.id;
+        state.userSource = found.source;
+        if (host && els.hint) applyConfig();
+      }
+      return state.hostUserId;
+    }
+    if (state.userSource !== 'manual') {
+      state.hostUserId = null;
+      state.userSource = null;
+      if (host && els.hint) applyConfig();
+    }
+    return null;
+  }
+
+  // ================== 轨迹记录（20s 环形缓冲） ==================
+  var WINDOW_MS = 20000;
+  var MAX_EVENTS = 60;
+  var MAX_JSON_BYTES = 32 * 1024;
+  var MAX_API_EVENTS = 15;
+  var MAX_SNIPPETS = 5;
+  var SNIPPET_LEN = 300;
+  var MAX_ERROR_EVENTS = 5;
+
+  var buffer = [];
+  var t0 = Date.now();
+  var apiCount = 0;
+  var snippetCount = 0;
+  var errorCount = 0;
+
+  function nowOffset() { return Date.now() - t0; }
+
+  function prune() {
+    var cutoff = nowOffset() - WINDOW_MS;
+    while (buffer.length && buffer[0].t < cutoff) {
+      var evicted = buffer.shift();
+      if (behaviorOn() && evicted) behaviorQueue.push(evicted);  // 过期事件转入持续行为流
+    }
+    while (buffer.length > MAX_EVENTS) {
+      var evicted2 = buffer.shift();
+      if (behaviorOn() && evicted2) behaviorQueue.push(evicted2);
+    }
+  }
+
+  // ---- 会话行为流（测试阶段排障 + AI 修复历史背景；默认关，跟随服务端开关）----
+  var behaviorQueue = [];
+  var behaviorTimer = null;
+
+  function behaviorOn() {
+    if (cfg.behavior === 'on') return true;
+    if (cfg.behavior === 'off') return false;
+    if (!state.config) return true;  // config 未返回时 fail-open（快速提交不丢采集）
+    return !!state.config.behaviorEnabled;  // auto: 跟随服务端
+  }
+
+  function flushBehavior(sync) {
+    if (!behaviorOn() || !behaviorQueue.length) return;
+    var events = behaviorQueue.splice(0, 50);
+    var payload = JSON.stringify({
+      projectKey: cfg.projectKey,
+      sessionId: state.sessionId,
+      fingerprint: getFingerprint(),
+      hostUserId: state.hostUserId,
+      events: events.slice(0, 50),
+    });
+    try {
+      if (sync && navigator.sendBeacon) {
+        navigator.sendBeacon(cfg.apiBase + '/api/v1/widget/public/behavior',
+          new Blob([payload], { type: 'application/json' }));
+      } else {
+        fetch(cfg.apiBase + '/api/v1/widget/public/behavior', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(function () { });
+      }
+    } catch (e) { /* 行为流是尽力而为，失败静默 */ }
+  }
+
+  function startBehavior() {
+    if (behaviorTimer || !behaviorOn()) return;
+    // 页面隐藏/关闭时兜底同步上报
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') flushBehavior(true);
+    });
+    behaviorTimer = setInterval(function () {
+      if (behaviorQueue.length) flushBehavior();
+    }, 15000);
+  }
+
+  function push(ev) {
+    ev.t = nowOffset();
+    buffer.push(ev);
+    prune();
+    // 体积兜底：序列化超限则丢最旧
+    try {
+      while (buffer.length > 1 && JSON.stringify(snapshotBuffer()).length > MAX_JSON_BYTES) {
+        buffer.shift();
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function snapshotBuffer() {
+    return { capturedWindowMs: Math.min(WINDOW_MS, nowOffset()), events: buffer.slice() };
+  }
+
+  function resetBuffer() {
+    buffer = [];
+    t0 = Date.now();
+    apiCount = 0;
+    snippetCount = 0;
+    errorCount = 0;
+    recordPageview('reset');
+  }
+
+  // ---- 元素描述（绝不读取输入框的值） ----
+  function cssPath(el) {
+    var parts = [];
+    var node = el;
+    var depth = 0;
+    while (node && node.nodeType === 1 && depth < 4 && node !== document.body) {
+      var part = node.tagName.toLowerCase();
+      if (node.id) {
+        part += '#' + node.id;
+        parts.unshift(part);
+        break;
+      }
+      var cls = (node.className && typeof node.className === 'string')
+        ? node.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+      if (cls) part += '.' + cls;
+      var parent = node.parentElement;
+      if (parent) {
+        var siblings = Array.prototype.filter.call(parent.children, function (c) { return c.tagName === node.tagName; });
+        if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')';
+      }
+      parts.unshift(part);
+      node = parent;
+      depth++;
+    }
+    return parts.join('>') || el.tagName.toLowerCase();
+  }
+
+  function describeTarget(el) {
+    if (!el || el.nodeType !== 1) return { target: '', selector: '' };
+    var desc = '';
+    var tag = el.tagName.toLowerCase();
+    var type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      desc = '输入框(' + (type || tag) + ')';
+    } else if (tag === 'a') {
+      desc = '链接' + quote(textOf(el));
+    } else if (tag === 'button' || (el.getAttribute('role') === 'button')) {
+      desc = '按钮' + quote(textOf(el) || el.getAttribute('aria-label') || '');
+    } else {
+      desc = tag + quote(textOf(el) || el.getAttribute('aria-label') || '');
+    }
+    return { target: desc.slice(0, 60), selector: cssPath(el) };
+  }
+
+  function textOf(el) {
+    try {
+      return (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    } catch (e) { return ''; }
+  }
+
+  function quote(s) { return s ? '『' + s + '』' : ''; }
+
+  function inOurWidget(el) {
+    while (el) {
+      if (el === host) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  // ---- 点击采集 ----
+  document.addEventListener('click', function (e) {
+    var el = e.target;
+    if (!el || el.nodeType !== 1 || inOurWidget(el)) return;
+    if (el.closest && el.closest('[data-fw-ignore]')) return;
+    var d = describeTarget(el);
+    push({
+      type: 'click', target: d.target, selector: d.selector,
+      x: pct(e.clientX, window.innerWidth), y: pct(e.clientY, window.innerHeight),
+      pageUrl: location.pathname,
+    });
+  }, true);
+
+  function pct(v, total) {
+    if (!total) return '0%';
+    return Math.max(0, Math.min(100, (v / total) * 100)).toFixed(1) + '%';
+  }
+
+  // ---- 路由采集（SPA + MPA） ----
+  function recordPageview(src) {
+    push({ type: 'pageview', url: location.pathname + location.hash, title: document.title.slice(0, 80), via: src });
+  }
+  recordPageview('init');
+
+  ['pushState', 'replaceState'].forEach(function (fn) {
+    var orig = history[fn];
+    if (typeof orig !== 'function') return;
+    history[fn] = function () {
+      var ret = orig.apply(this, arguments);
+      recordPageview(fn);
+      return ret;
+    };
+  });
+  window.addEventListener('popstate', function () { recordPageview('popstate'); });
+  window.addEventListener('hashchange', function () { recordPageview('hashchange'); });
+
+  // ---- 文本脱敏 ----
+  var SENSITIVE_RE = /("(?:password|passwd|pwd|token|secret|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token)"\s*:\s*")[^"]*(")/ig;
+  function redact(text) {
+    if (!text) return text;
+    return String(text).replace(SENSITIVE_RE, '$1***$2');
+  }
+  function snippet(respText) {
+    if (snippetCount >= MAX_SNIPPETS) return undefined;
+    if (!respText) return undefined;
+    var head = respText.slice(0, 2048);
+    if (/<html/i.test(head) || head.indexOf('\u0000') >= 0) return undefined; // html/二进制跳过
+    snippetCount++;
+    return redact(respText.slice(0, SNIPPET_LEN));
+  }
+
+  function isOwnApi(url) {
+    return url && url.indexOf('/widget/public/') >= 0;
+  }
+  function shortUrl(u) {
+    try {
+      var o = new URL(u, location.href);
+      return (o.pathname + o.search).slice(0, 200);
+    } catch (e) { return String(u).slice(0, 200); }
+  }
+
+  // ---- fetch 采集（含失败响应体片段；不采请求体） ----
+  var origFetch = window.fetch;
+  if (typeof origFetch === 'function') {
+    window.fetch = function (input, init) {
+      var started = Date.now();
+      var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (isOwnApi(url)) return origFetch.apply(this, arguments);
+      return origFetch.apply(this, arguments).then(function (resp) {
+        var finish = function (sn) {
+          var ev = {
+            type: 'api', method: method, url: shortUrl(url),
+            status: resp.status, durationMs: Date.now() - started,
+          };
+          if (sn) ev.respSnippet = sn;
+          push(ev);
+        };
+        var failed = resp.status >= 400;
+        var ct = resp.headers.get('content-type') || '';
+        var readable = !ct || ct.indexOf('json') >= 0 || ct.indexOf('text') >= 0;
+        if (failed && cfg.netSnippet && readable) {
+          return resp.clone().text().then(
+            function (t) { finish(snippet(t)); return resp; },
+            function () { finish(undefined); return resp; }
+          );
+        }
+        finish(undefined);
+        return resp;
+      }, function (err) {
+        var ev = {
+          type: 'api', method: method, url: shortUrl(url),
+          status: 0, durationMs: Date.now() - started,
+        };
+        if (cfg.netSnippet) {
+          var sn = snippet(String((err && err.message) || 'network error'));
+          if (sn) ev.respSnippet = sn;
+        }
+        push(ev);
+        throw err;
+      });
+    };
+  }
+
+  // ---- XHR 采集 ----
+  var OrigXHR = window.XMLHttpRequest;
+  if (OrigXHR && OrigXHR.prototype) {
+    var proto = OrigXHR.prototype;
+    var origOpen = proto.open;
+    var origSend = proto.send;
+    proto.open = function (method, url) {
+      this.__fw = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
+      return origOpen.apply(this, arguments);
+    };
+    proto.send = function () {
+      var xhr = this;
+      if (!xhr.__fw || isOwnApi(xhr.__fw.url)) return origSend.apply(this, arguments);
+      var started = Date.now();
+      xhr.addEventListener('loadend', function () {
+        var info = xhr.__fw || {};
+        var status = xhr.status;
+        var ev = { type: 'api', method: info.method, url: shortUrl(info.url), status: status, durationMs: Date.now() - started };
+        var failed = status >= 400 || status === 0;
+        if (failed && cfg.netSnippet) {
+          var ct = xhr.getResponseHeader ? (xhr.getResponseHeader('content-type') || '') : '';
+          if (!ct || ct.indexOf('json') >= 0 || ct.indexOf('text') >= 0) {
+            var body = '';
+            try {
+              if (!xhr.responseType || xhr.responseType === 'text') body = xhr.responseText;
+            } catch (e) { /* ignore */ }
+            var sn = snippet(body || (status === 0 ? 'network error' : ''));
+            if (sn) ev.respSnippet = sn;
+          }
+        }
+        push(ev);
+      });
+      return origSend.apply(this, arguments);
+    };
+  }
+
+  // ---- JS 异常采集 ----
+  window.addEventListener('error', function (e) {
+    if (errorCount >= MAX_ERROR_EVENTS) return;
+    if (!e || !e.message) return; // 资源加载错误无 message，跳过
+    errorCount++;
+    push({
+      type: 'js_error',
+      message: String(e.message).slice(0, 200),
+      source: [e.filename ? e.filename.split('/').pop() : '', e.lineno, e.colno].join(':').slice(0, 120),
+    });
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    if (errorCount >= MAX_ERROR_EVENTS) return;
+    var reason = e && e.reason;
+    var msg = reason && reason.message ? reason.message : String(reason || 'unhandled rejection');
+    errorCount++;
+    push({ type: 'js_error', message: String(msg).slice(0, 200), source: 'unhandledrejection' });
+  });
+
+  // ---- console.error 采集（保留原行为，旁路记录） ----
+  var origConsoleError = console.error;
+  if (cfg.consoleError && typeof origConsoleError === 'function') {
+    console.error = function () {
+      try {
+        if (errorCount < MAX_ERROR_EVENTS) {
+          var parts = [];
+          for (var i = 0; i < arguments.length && i < 4; i++) {
+            var a = arguments[i];
+            parts.push(typeof a === 'string' ? a : (a && a.message) || safeJson(a));
+          }
+          var msg = redact(parts.join(' | ').replace(/\s+/g, ' ').slice(0, 200));
+          if (msg.indexOf('FeedbackWidget') < 0) {
+            errorCount++;
+            var stack = '';
+            if (arguments[0] && arguments[0].stack) stack = String(arguments[0].stack).split('\n').slice(0, 3).join('\n').slice(0, 300);
+            push({ type: 'console_error', message: msg, stack: stack });
+          }
+        }
+      } catch (e) { /* ignore */ }
+      return origConsoleError.apply(console, arguments);
+    };
+  }
+
+  function safeJson(v) { try { return JSON.stringify(v).slice(0, 100); } catch (e) { return String(v); } }
+
+  // ================== 服务端配置 ==================
+  function loadConfig(cb) {
+    fetch(cfg.apiBase + '/api/v1/widget/public/config?project_key=' + encodeURIComponent(cfg.projectKey))
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (res) {
+        state.config = (res && res.data) || null;
+        if (state.config && state.config.behaviorEnabled) startBehavior();
+        if (cb) cb(state.config);
+      })
+      .catch(function () { if (cb) cb(null); });
+  }
+
+  // ---- 截图（懒加载 html2canvas，加载失败静默跳过；仅测试阶段按开关启用）----
+  function loadScriptOnce(src) {
+    return new Promise(function (resolve) {
+      if (window.__fwHtml2Canvas) { resolve(window.__fwHtml2Canvas); return; }
+      var s = document.createElement('script');
+      s.src = src;
+      s.onload = function () { resolve(window.html2canvas || null); };
+      s.onerror = function () { resolve(null); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function takeScreenshot() {
+    var want = cfg.screenshot === 'off' ? false
+      : (cfg.screenshot === 'on' ? true
+      : (state.config ? !!state.config.screenshotEnabled : true));  // auto: config 未返回时 fail-open
+    if (!want) return Promise.resolve(null);
+    return loadScriptOnce(cfg.apiBase + '/widget-sdk/vendor/html2canvas-pro.min.js').then(function (h2c) {
+      if (!h2c) return null;
+      return h2c(document.body, {
+        backgroundColor: '#ffffff',
+        scale: Math.min(1, 1280 / Math.max(1, window.innerWidth)),
+        logging: false,
+        useCORS: true,
+      }).then(function (canvas) {
+        var data = canvas.toDataURL('image/jpeg', 0.5);
+        return data.length <= 500000 ? data : null;  // 超限放弃（服务端同限）
+      }).catch(function () { return null; });
+    });
+  }
+
+  // ================== UI（Shadow DOM） ==================
+  var host = null;
+  var shadow = null;
+  var els = {};
+
+  var POS_CSS = {
+    br: 'right:22px;bottom:22px;',
+    bl: 'left:22px;bottom:22px;',
+    tr: 'right:22px;top:22px;',
+    tl: 'left:22px;top:22px;',
+  };
+
+  function buildStyles() {
+    return '' +
+      ':host{all:initial;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;}' +
+      '.fw-launcher{position:fixed;' + (POS_CSS[cfg.position] || POS_CSS.br) + 'z-index:2147483000;' +
+      'width:52px;height:52px;border-radius:50%;border:none;cursor:pointer;' +
+      'background:' + cfg.accent + ';color:#fff;font-size:24px;line-height:52px;text-align:center;' +
+      'box-shadow:0 4px 16px rgba(0,0,0,.22);transition:transform .15s ease;}' +
+      '.fw-launcher:hover{transform:scale(1.08);}' +
+      '.fw-panel{position:fixed;' + (POS_CSS[cfg.position] || POS_CSS.br) + 'z-index:2147483001;' +
+      'width:min(360px,calc(100vw - 32px));background:#fff;border-radius:14px;' +
+      'box-shadow:0 12px 48px rgba(0,0,0,.25);display:none;flex-direction:column;overflow:hidden;' +
+      'max-height:min(560px,calc(100vh - 48px));}' +
+      '.fw-panel.open{display:flex;}' +
+      '.fw-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 10px;}' +
+      '.fw-title{font-size:15px;font-weight:600;color:#1f2329;}' +
+      '.fw-sub{font-size:12px;color:#86909c;margin-top:2px;}' +
+      '.fw-close{border:none;background:none;font-size:18px;color:#86909c;cursor:pointer;padding:4px;line-height:1;}' +
+      '.fw-body{padding:0 16px 14px;overflow-y:auto;}' +
+      '.fw-label{font-size:12px;color:#4e5969;margin:10px 0 6px;}' +
+      '.fw-types{display:flex;flex-wrap:wrap;gap:6px;}' +
+      '.fw-type{border:1px solid #e5e6eb;background:#f7f8fa;border-radius:16px;padding:5px 12px;font-size:13px;cursor:pointer;color:#4e5969;}' +
+      '.fw-type.active{background:' + cfg.accent + ';border-color:' + cfg.accent + ';color:#fff;}' +
+      '.fw-textarea{width:100%;box-sizing:border-box;min-height:84px;resize:vertical;border:1px solid #e5e6eb;' +
+      'border-radius:8px;padding:8px 10px;font-size:13px;font-family:inherit;outline:none;}' +
+      '.fw-textarea:focus{border-color:' + cfg.accent + ';}' +
+      '.fw-input{width:100%;box-sizing:border-box;border:1px solid #e5e6eb;border-radius:8px;' +
+      'padding:8px 10px;font-size:13px;outline:none;}' +
+      '.fw-input:focus{border-color:' + cfg.accent + ';}' +
+      '.fw-note{font-size:11px;color:#86909c;margin-top:8px;line-height:1.5;}' +
+      '.fw-roles{display:flex;gap:6px;}' +
+      '.fw-role{border:1px solid #e5e6eb;background:#f7f8fa;border-radius:16px;padding:5px 12px;font-size:13px;cursor:pointer;color:#4e5969;}' +
+      '.fw-role.active{background:' + cfg.accent + ';border-color:' + cfg.accent + ';color:#fff;}' +
+      '.fw-label-row{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#4e5969;margin:10px 0 6px;}' +
+      '.fw-pick-btn{border:none;background:none;color:' + cfg.accent + ';cursor:pointer;font-size:12px;padding:0;font-weight:600;}' +
+      '.fw-pick-btn:hover{text-decoration:underline;}' +
+      '.fw-picked{display:flex;align-items:center;gap:6px;background:#eef4ff;border:1px dashed ' + cfg.accent + ';border-radius:8px;padding:6px 10px;font-size:12px;color:#1f2329;margin-bottom:6px;}' +
+      '.fw-picked .fw-picked-x{border:none;background:none;cursor:pointer;color:#86909c;font-size:15px;line-height:1;padding:0 2px;}' +
+      '.fw-hint{font-size:12px;color:#ff7d00;margin-top:8px;}' +
+      '.fw-submit{width:100%;border:none;border-radius:8px;background:' + cfg.accent + ';color:#fff;' +
+      'padding:10px 0;font-size:14px;font-weight:600;cursor:pointer;margin-top:12px;}' +
+      '.fw-submit:disabled{opacity:.6;cursor:default;}' +
+      '.fw-result{display:none;padding:20px 16px;text-align:center;}' +
+      '.fw-result.show{display:block;}' +
+      '.fw-result .emoji{font-size:40px;}' +
+      '.fw-result .msg{font-size:14px;color:#1f2329;margin-top:8px;font-weight:600;}' +
+      '.fw-result .detail{font-size:12px;color:#86909c;margin-top:6px;line-height:1.6;white-space:pre-wrap;}' +
+      '.fw-answer{text-align:left;background:#f7f8fa;border-radius:8px;padding:10px;font-size:13px;color:#1f2329;' +
+      'margin-top:10px;max-height:180px;overflow-y:auto;line-height:1.6;}' +
+      '.fw-again{border:1px solid #e5e6eb;background:#fff;border-radius:8px;padding:8px 18px;font-size:13px;' +
+      'cursor:pointer;margin-top:14px;color:#4e5969;}' +
+      '.fw-error{color:#f53f3f;font-size:12px;margin-top:8px;display:none;}';
+  }
+
+  function buildUi() {
+    if (host) return;
+    host = document.createElement('div');
+    host.setAttribute('data-fw-ignore', '1');
+    host.id = 'feedback-widget-host';
+    shadow = host.attachShadow({ mode: 'open' });
+
+    var style = document.createElement('style');
+    style.textContent = buildStyles();
+    shadow.appendChild(style);
+
+    var launcher = document.createElement('button');
+    launcher.className = 'fw-launcher';
+    launcher.title = '反馈问题';
+    launcher.textContent = '💬';
+    shadow.appendChild(launcher);
+
+    var panel = document.createElement('div');
+    panel.className = 'fw-panel';
+    panel.innerHTML =
+      '<div class="fw-head">' +
+      '  <div><div class="fw-title">问题反馈</div><div class="fw-sub"></div></div>' +
+      '  <button class="fw-close" title="关闭">&times;</button>' +
+      '</div>' +
+      '<div class="fw-body">' +
+      '  <div class="fw-label">你的身份</div>' +
+      '  <div class="fw-roles"></div>' +
+      '  <div class="fw-label">问题类型</div>' +
+      '  <div class="fw-types"></div>' +
+      '  <div class="fw-label-row"><span>问题描述 <span style="color:#f53f3f">*</span></span>' +
+      '    <button class="fw-pick-btn" title="在页面上选中出问题的元素">🎯 圈选元素</button></div>' +
+      '  <div class="fw-picked" style="display:none"></div>' +
+      '  <textarea class="fw-textarea" placeholder="描述你遇到的问题或建议…"></textarea>' +
+      '  <div class="fw-label">联系方式（选填）</div>' +
+      '  <input class="fw-input fw-contact" placeholder="手机号 / 微信 / 邮箱" />' +
+      '  <div class="fw-hint" style="display:none"></div>' +
+      '  <div class="fw-note">提交时将自动附带最近 20 秒的操作轨迹（点击过的按钮、页面、接口报错），便于快速定位问题。不会记录你输入的任何内容。</div>' +
+      '  <div class="fw-error"></div>' +
+      '  <button class="fw-submit">提交反馈</button>' +
+      '</div>' +
+      '<div class="fw-result">' +
+      '  <div class="emoji">🎉</div>' +
+      '  <div class="msg"></div>' +
+      '  <div class="detail"></div>' +
+      '  <div class="fw-answer" style="display:none"></div>' +
+      '  <button class="fw-again">再提一条</button>' +
+      '</div>';
+    shadow.appendChild(panel);
+
+    els = {
+      launcher: launcher,
+      panel: panel,
+      title: panel.querySelector('.fw-title'),
+      sub: panel.querySelector('.fw-sub'),
+      close: panel.querySelector('.fw-close'),
+      roles: panel.querySelector('.fw-roles'),
+      types: panel.querySelector('.fw-types'),
+      pickBtn: panel.querySelector('.fw-pick-btn'),
+      picked: panel.querySelector('.fw-picked'),
+      textarea: panel.querySelector('.fw-textarea'),
+      contact: panel.querySelector('.fw-contact'),
+      hint: panel.querySelector('.fw-hint'),
+      error: panel.querySelector('.fw-error'),
+      submit: panel.querySelector('.fw-submit'),
+      result: panel.querySelector('.fw-result'),
+      resultEmoji: panel.querySelector('.fw-result .emoji'),
+      resultMsg: panel.querySelector('.fw-result .msg'),
+      resultDetail: panel.querySelector('.fw-result .detail'),
+      answer: panel.querySelector('.fw-answer'),
+      again: panel.querySelector('.fw-again'),
+      body: panel.querySelector('.fw-body'),
+    };
+
+    // 身份按钮（默认取 cfg.defaultRole）
+    if (!state.selectedRole) {
+      var validRole = REPORTER_ROLES.some(function (r) { return r.value === cfg.defaultRole; });
+      state.selectedRole = validRole ? cfg.defaultRole : 'user';
+    }
+    REPORTER_ROLES.forEach(function (r) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fw-role' + (r.value === state.selectedRole ? ' active' : '');
+      b.textContent = r.icon + ' ' + r.label;
+      b.addEventListener('click', function () {
+        state.selectedRole = r.value;
+        els.roles.querySelectorAll('.fw-role').forEach(function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+      });
+      els.roles.appendChild(b);
+    });
+
+    // 类型按钮
+    PROBLEM_TYPES.forEach(function (t) {
+      var b = document.createElement('button');
+      b.className = 'fw-type' + (t.value === state.selectedType ? ' active' : '');
+      b.textContent = t.icon + ' ' + t.label;
+      b.addEventListener('click', function () {
+        state.selectedType = t.value;
+        els.types.querySelectorAll('.fw-type').forEach(function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+      });
+      els.types.appendChild(b);
+    });
+
+    launcher.addEventListener('click', function () { panel.classList.contains('open') ? close() : open(); });
+    els.close.addEventListener('click', close);
+    els.again.addEventListener('click', showForm);
+    els.submit.addEventListener('click', submit);
+    els.pickBtn.addEventListener('click', function () { startPickMode(); });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') close();
+    });
+
+    document.body.appendChild(host);
+  }
+
+  // ================== 🎯 元素圈选（选中出问题的元素再反馈） ==================
+  var pickLayer = null, pickTip = null, pickTarget = null, picking = false;
+
+  function ensurePickLayer() {
+    if (pickLayer) return;
+    pickLayer = document.createElement('div');
+    pickLayer.setAttribute('data-fw-ignore', '1');
+    pickLayer.style.cssText = 'position:fixed;z-index:2147483600;pointer-events:none;display:none;' +
+      'border:2px solid ' + cfg.accent + ';background:rgba(79,124,255,.10);border-radius:4px;';
+    pickTip = document.createElement('div');
+    pickTip.setAttribute('data-fw-ignore', '1');
+    pickTip.style.cssText = 'position:fixed;z-index:2147483601;pointer-events:none;display:none;' +
+      'background:#101828;color:#fff;font-size:12px;padding:4px 8px;border-radius:6px;max-width:60vw;' +
+      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    document.body.appendChild(pickLayer);
+    document.body.appendChild(pickTip);
+  }
+
+  function stopPickMode(cancelled) {
+    if (!picking) return;
+    picking = false;
+    document.removeEventListener('mousemove', onPickMove, true);
+    document.removeEventListener('click', onPickClick, true);
+    document.removeEventListener('keydown', onPickKey, true);
+    if (pickLayer) { pickLayer.style.display = 'none'; pickTip.style.display = 'none'; }
+    document.body.style.cursor = '';
+    pickTarget = null;
+    if (!cancelled) open();  // 选中后回到面板（取消则留在页面）
+  }
+
+  function onPickMove(e) {
+    if (!picking) return;
+    var el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || inOurWidget(el) || el === pickLayer || el === pickTip) {
+      pickLayer.style.display = 'none'; pickTip.style.display = 'none'; pickTarget = null; return;
+    }
+    pickTarget = el;
+    var r = el.getBoundingClientRect();
+    pickLayer.style.display = 'block';
+    pickLayer.style.left = r.left + 'px'; pickLayer.style.top = r.top + 'px';
+    pickLayer.style.width = r.width + 'px'; pickLayer.style.height = r.height + 'px';
+    var d = describeTarget(el);
+    pickTip.style.display = 'block';
+    pickTip.textContent = '🎯 ' + (d.target || el.tagName.toLowerCase()) + '（点击选中 / Esc 取消）';
+    pickTip.style.left = Math.max(8, r.left) + 'px';
+    pickTip.style.top = (r.top > 30 ? r.top - 28 : r.bottom + 6) + 'px';
+  }
+
+  function onPickClick(e) {
+    if (!picking) return;
+    e.preventDefault(); e.stopPropagation();
+    var el = pickTarget || document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || inOurWidget(el)) { stopPickMode(true); return; }
+    var r = el.getBoundingClientRect();
+    state.pickedElement = {
+      tag: el.tagName.toLowerCase(),
+      text: textOf(el),
+      selector: cssPath(el),
+      rect: {
+        x: pct(e.clientX, window.innerWidth),
+        y: pct(e.clientY, window.innerHeight),
+        w: pct(r.width, window.innerWidth),
+        h: pct(r.height, window.innerHeight),
+      },
+      pageUrl: location.pathname,
+    };
+    renderPickedChip();
+    stopPickMode(false);
+  }
+
+  function onPickKey(e) {
+    if (e.key === 'Escape' && picking) { e.stopPropagation(); stopPickMode(true); }
+  }
+
+  function startPickMode() {
+    ensurePickLayer();
+    picking = true;
+    document.body.style.cursor = 'crosshair';
+    document.addEventListener('mousemove', onPickMove, true);
+    document.addEventListener('click', onPickClick, true);
+    document.addEventListener('keydown', onPickKey, true);
+    close();  // 收起面板露出页面
+  }
+
+  function renderPickedChip() {
+    if (!els.picked) return;
+    if (!state.pickedElement) { els.picked.style.display = 'none'; els.picked.innerHTML = ''; return; }
+    var p = state.pickedElement;
+    els.picked.style.display = 'flex';
+    els.picked.innerHTML = '';
+    var span = document.createElement('span');
+    span.textContent = '🎯 ' + (p.tag || '元素') + (p.text ? ' ' + p.text : '');
+    var x = document.createElement('button');
+    x.type = 'button'; x.className = 'fw-picked-x'; x.textContent = '×'; x.title = '移除';
+    x.addEventListener('click', function () { state.pickedElement = null; renderPickedChip(); });
+    els.picked.appendChild(span);
+    els.picked.appendChild(x);
+  }
+
+  function applyConfig() {
+    var c = state.config;
+    if (!c) return;
+    els.sub.textContent = c.name || cfg.projectKey;
+    var hint = els.hint;
+    if (state.hostUserId) {
+      hint.textContent = '将以身份「' + state.hostUserId + '」反馈，提交可获得 ' +
+        (c.rewardPointsPerFeedback > 0 ? c.rewardPointsPerFeedback + ' 积分' : '奖励');
+      hint.style.display = 'block';
+    } else if (c.rewardPointsPerFeedback > 0) {
+      hint.textContent = '登录后提交反馈可获得 ' + c.rewardPointsPerFeedback + ' 积分奖励';
+      hint.style.display = 'block';
+    } else {
+      hint.style.display = 'none';
+    }
+  }
+
+  function open() {
+    buildUi();
+    els.panel.classList.add('open');
+    els.launcher.style.display = 'none';
+    els.result.classList.remove('show');
+    els.body.style.display = '';
+    els.error.style.display = 'none';
+    if (!state.configLoaded) {
+      state.configLoaded = true;
+      loadConfig(function (c) { applyConfig(); resolveUser().then(applyConfig); });
+    } else {
+      applyConfig();
+      resolveUser().then(applyConfig);
+    }
+  }
+
+  function close() {
+    if (!host) return;
+    els.panel.classList.remove('open');
+    els.launcher.style.display = '';
+  }
+
+  function showForm() {
+    els.result.classList.remove('show');
+    els.body.style.display = '';
+    els.textarea.value = '';
+  }
+
+  function showError(msg) {
+    els.error.textContent = msg;
+    els.error.style.display = 'block';
+    els.submit.disabled = false;
+    state.submitting = false;
+  }
+
+  function submit() {
+    if (state.submitting) return;
+    var content = els.textarea.value.trim();
+    if (content.length < 2) {
+      showError('请填写至少 2 个字的问题描述');
+      return;
+    }
+    state.submitting = true;
+    els.submit.disabled = true;
+    els.error.style.display = 'none';
+
+    var buildPayload = function (screenshot) {
+      return {
+        projectKey: cfg.projectKey,
+        problemType: state.selectedType,
+        content: content,
+        contact: state.contact || (els.contact.value.trim() || null),
+        hostUserId: state.hostUserId,
+        userSource: state.userSource || null,
+        reporterRole: state.selectedRole || 'user',
+        pickedElement: state.pickedElement,
+        sessionId: state.sessionId,
+        fingerprint: getFingerprint(),
+        pageUrl: location.href.slice(0, 500),
+        pageTitle: document.title.slice(0, 120),
+        userAgent: navigator.userAgent.slice(0, 200),
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+        trajectory: snapshotBuffer(),
+        screenshot: screenshot,
+      };
+    };
+
+    takeScreenshot().then(function (shot) {
+      // 提交时同步上报行为流：把当前 20s 缓冲并入队列（短期会话也要有完整行为历史）
+      if (behaviorOn() && buffer.length) {
+        behaviorQueue.push.apply(behaviorQueue, buffer.slice());
+      }
+      flushBehavior(true);
+      return fetch(cfg.apiBase + '/api/v1/widget/public/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildPayload(shot)),
+      });
+    }).then(function (r) {
+      if (r.status === 429) throw new Error('反馈太频繁，请明天再来');
+      if (r.status === 403) throw new Error('当前站点未开通反馈功能');
+      if (!r.ok) throw new Error('提交失败(HTTP ' + r.status + ')');
+      return r.json();
+    }).then(function (res) {
+      var data = (res && res.data) || {};
+      state.submitting = false;
+      els.submit.disabled = false;
+      els.textarea.value = '';
+      resetBuffer();
+      state.pickedElement = null;
+      renderPickedChip();
+
+      var lines = [];
+      if (data.rewardPoints > 0) {
+        lines.push('已奖励 ' + data.rewardPoints + ' 积分' + (data.balance !== null && data.balance !== undefined ? '，当前余额 ' + data.balance : ''));
+      } else if (!state.hostUserId) {
+        lines.push('登录后反馈可获得积分奖励');
+      }
+      if (data.priority) lines.push('优先级：' + data.priority + (data.hot ? '（高频问题已置顶）' : ''));
+
+      els.resultEmoji.textContent = data.rewardPoints > 0 ? '🎉' : '✅';
+      els.resultMsg.textContent = '反馈已提交，感谢！';
+      els.resultDetail.textContent = lines.join('\n');
+      if (data.answer) {
+        els.answer.textContent = data.answer;
+        els.answer.style.display = 'block';
+        els.resultEmoji.textContent = '💡';
+        els.resultMsg.textContent = PROBLEM_TYPE_LABELS[state.selectedType] + '已回答';
+      } else {
+        els.answer.style.display = 'none';
+      }
+      els.body.style.display = 'none';
+      els.result.classList.add('show');
+      try {
+        window.dispatchEvent(new CustomEvent('feedbackwidget:submitted', { detail: data }));
+      } catch (e) { /* ignore */ }
+    }).catch(function (err) {
+      showError((err && err.message) || '提交失败，请稍后重试');
+    });
+  }
+
+  // ================== 全局 API ==================
+  window.FeedbackWidget = {
+    version: '1.0.0',
+    open: open,
+    close: close,
+    identify: function (userId) {
+      if (userId === null || userId === undefined) return;
+      state.hostUserId = String(userId).slice(0, 128);
+      state.userSource = 'manual';
+      try { localStorage.setItem(LS_UID, state.hostUserId); } catch (e) { /* ignore */ }
+      if (host && state.config) applyConfig();
+    },
+    setUserProvider: function (fn) {
+      // 宿主运行时注册用户提供函数：() => userId 或 () => ({id:...})，优先级高于端点与自动探测
+      _userProviderFn = typeof fn === 'function' ? fn : null;
+    },
+    pickElement: startPickMode,
+    setRole: function (role) {
+      var ok = REPORTER_ROLES.some(function (r) { return r.value === role; });
+      if (!ok) return;
+      state.selectedRole = role;
+      if (els.roles) {
+        var btns = els.roles.querySelectorAll('.fw-role');
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].classList.toggle('active', i === REPORTER_ROLES.findIndex(function (r) { return r.value === role; }));
+        }
+      }
+    },
+    resolveUser: resolveUser,
+    setContact: function (c) {
+      state.contact = c ? String(c).slice(0, 128) : null;
+    },
+    destroy: function () {
+      if (host && host.parentElement) host.parentElement.removeChild(host);
+      host = null;
+      shadow = null;
+      window.__feedbackWidgetLoaded = false;
+    },
+  };
+
+  if (cfg.auto && document.body) {
+    buildUi();
+  } else if (cfg.auto) {
+    document.addEventListener('DOMContentLoaded', buildUi);
+  }
+})();

@@ -1,0 +1,916 @@
+"""反馈插件 Widget 端到端测试 - 覆盖计划 TC-01~09 / TC-13~16 的自动化部分。
+
+使用 FastAPI TestClient 直连真实 MySQL，走完整 HTTP 链路。
+覆盖：
+  TC-01 提交+积分闭环   TC-02 20s轨迹清洗      TC-03 隐私脱敏
+  TC-04 限流            TC-05 Origin白名单     TC-06 未绑定用户不发分
+  TC-07 分诊规则(P1~P4+hot)   TC-08 回调验签+重试   TC-09 增量对账
+  TC-13 统计            TC-14 RAGFlow降级      TC-15 Agent接口  TC-16 Agent越权
+测试数据用 tc_ 前缀，结束后清理。
+"""
+
+import json
+import threading
+import unittest
+import hashlib
+import hmac as hmac_lib
+import time as time_mod
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from fastapi.testclient import TestClient
+
+from app.infrastructure.persistence.database import SessionFactory
+from app.infrastructure.persistence.models import (
+    WidgetBehaviorEventModel,
+    WidgetFeedbackModel,
+    WidgetPointLedgerModel,
+    WidgetProjectModel,
+    WidgetRewardEventModel,
+)
+from app.main import app
+from app.shared.config import settings
+from sqlalchemy import delete
+
+PREFIX = "tc_"
+AGENT_KEY = "tc-agent-key"
+
+
+def _cleanup():
+    s = SessionFactory()
+    try:
+        proj_ids = [r[0] for r in s.query(WidgetProjectModel.id).filter(
+            WidgetProjectModel.project_key.like(f"{PREFIX}%")).all()]
+        if proj_ids:
+            # MySQL 外键生效：行为流 -> 奖励事件 -> 积分流水 -> 反馈 -> 项目
+            s.query(WidgetBehaviorEventModel).filter(WidgetBehaviorEventModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
+            s.query(WidgetRewardEventModel).filter(WidgetRewardEventModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
+            s.query(WidgetPointLedgerModel).filter(WidgetPointLedgerModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
+            s.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
+        s.query(WidgetProjectModel).filter(WidgetProjectModel.project_key.like(f"{PREFIX}%")).delete(synchronize_session=False)
+        s.commit()
+    finally:
+        s.close()
+
+
+class MockRewardReceiver:
+    """本地 mock 回调：按脚本返回状态码序列，记录收到的请求用于验签断言"""
+
+    def __init__(self):
+        self.requests = []
+        self.status_sequence = [500, 500, 200]
+        self.lock = threading.Lock()
+        receiver = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length).decode("utf-8")
+                with receiver.lock:
+                    receiver.requests.append({
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "body": body,
+                    })
+                    status = receiver.status_sequence.pop(0) if receiver.status_sequence else 200
+                self.send_response(status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}/rewards/callback"
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class WidgetFeedbackTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # 测试专用配置：重试间隔缩短、IP 限流放开、agent key 打开
+        widget_cfg = settings._config.setdefault("widget", {})
+        widget_cfg["reward_retry_delays"] = [0.05, 0.1, 0.2]
+        widget_cfg["rate_limit_per_day"] = 5
+        widget_cfg["ip_rate_limit_per_day"] = 100000
+        widget_cfg["hot_threshold"] = 5
+        widget_cfg["agent_key"] = AGENT_KEY
+        widget_cfg["ragflow_api_key"] = ""  # 保持未配置 → 验证降级
+        widget_cfg["reward_recovery_enabled"] = False  # 测试期关闭启动补投，避免 mock 请求串扰
+        cls.client = TestClient(app)
+        cls._cm = cls.client.__enter__()  # 触发 lifespan 建表
+        cls.receiver = MockRewardReceiver()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.receiver.stop()
+        cls.client.__exit__(None, None, None)
+        _cleanup()
+
+    def setUp(self):
+        _cleanup()
+        # 重置 mock receiver：前面用例的后台投递任务可能已消费状态码序列
+        self.receiver.requests.clear()
+        self.receiver.status_sequence = [500, 500, 200]
+
+    def tearDown(self):
+        _cleanup()
+
+    # ---- helpers ----
+
+    def _create_project(self, key="tc_offerkiller", origins=None, points=10, requires_user=1,
+                        callback_url=None, chat_id=None):
+        body = {
+            "name": "TC 项目",
+            "projectKey": key,
+            "allowedOrigins": origins or [],
+            "rewardPointsPerFeedback": points,
+            "rewardRequiresUser": bool(requires_user),
+            "enabled": True,
+            "ragflowChatId": chat_id,
+        }
+        if callback_url:
+            body["rewardCallbackUrl"] = callback_url
+        tok = self._admin_token()
+        r = self.client.post("/api/v1/widget/projects", json=body,
+                             headers={"Authorization": f"Bearer {tok}"})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["data"]
+
+    def _admin_token(self):
+        r = self.client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["access_token"]
+
+    def _submit(self, project_key="tc_offerkiller", problem_type="bug", content="点了开始面试没反应",
+                host_user_id="u_1001", fingerprint="tc_fp_1", page_url="/interview",
+                trajectory=None, headers=None):
+        payload = {
+            "projectKey": project_key,
+            "problemType": problem_type,
+            "content": content,
+            "hostUserId": host_user_id,
+            "fingerprint": fingerprint,
+            "pageUrl": page_url,
+            "pageTitle": "模拟面试",
+            "viewport": {"w": 1920, "h": 1080},
+            "trajectory": trajectory or {"capturedWindowMs": 20000, "events": []},
+        }
+        return self.client.post("/api/v1/widget/public/feedback", json=payload, headers=headers)
+
+    def _get_project_secret(self, key="tc_offerkiller"):
+        s = SessionFactory()
+        try:
+            p = s.query(WidgetProjectModel).filter(WidgetProjectModel.project_key == key).first()
+            return p.reward_callback_secret
+        finally:
+            s.close()
+
+    # ---- TC-01 提交+积分闭环 ----
+
+    def test_tc01_submit_and_reward(self):
+        self._create_project()
+        r = self._submit()
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()["data"]
+        self.assertEqual(data["rewardPoints"], 10)
+        self.assertEqual(data["balance"], 10)
+        self.assertEqual(data["priority"], "P1")  # bug → P1
+
+        # 第二条：余额累加，ledger.balance_after 正确
+        r2 = self._submit(fingerprint="tc_fp_1", content="再反馈一条")
+        data2 = r2.json()["data"]
+        self.assertEqual(data2["rewardPoints"], 10)
+        self.assertEqual(data2["balance"], 20)
+
+        s = SessionFactory()
+        try:
+            ledgers = s.query(WidgetPointLedgerModel).filter(
+                WidgetPointLedgerModel.host_user_id == "u_1001",
+                WidgetPointLedgerModel.holder_fingerprint == "tc_fp_1",
+            ).order_by(WidgetPointLedgerModel.create_date).all()
+            self.assertEqual(len(ledgers), 2)
+            # MySQL DateTime 秒级精度，同秒两笔 order_by 不稳定，断言集合而非顺序
+            self.assertEqual(sorted(l.balance_after for l in ledgers), [10, 20])
+            self.assertEqual(ledgers[0].reason, "feedback_submitted")
+        finally:
+            s.close()
+
+    # ---- TC-02 轨迹清洗与顺序 ----
+
+    def test_tc02_trajectory_kept_and_cleaned(self):
+        self._create_project()
+        traj = {
+            "capturedWindowMs": 20000,
+            "events": [
+                {"seq": 1, "t": 0, "type": "pageview", "url": "/interview", "title": "模拟面试", "evil": "x"},
+                {"seq": 2, "t": 6200, "type": "click", "target": "按钮『开始面试』",
+                 "selector": "div.panel>button.start-btn", "x": "62%", "y": "48%", "pageUrl": "/interview",
+                 "inputValue": "should-be-dropped"},
+                {"seq": 3, "t": 6350, "type": "api", "method": "POST", "url": "/api/interview/start",
+                 "status": 500, "durationMs": 212, "respSnippet": '{"code":500,"message":"NPE"}'},
+            ],
+        }
+        r = self._submit(trajectory=traj)
+        self.assertEqual(r.status_code, 200, r.text)
+        fb = r.json()["data"]["feedback"]
+        events = fb["trajectory"]["events"]
+        self.assertEqual(len(events), 3)
+        self.assertEqual([e["type"] for e in events], ["pageview", "click", "api"])
+        self.assertNotIn("evil", events[0])
+        self.assertNotIn("inputValue", events[1])
+        self.assertEqual(events[2]["respSnippet"], '{"code":500,"message":"NPE"}')
+        self.assertEqual(fb["eventCount"], 3)
+
+    # ---- TC-03 隐私脱敏（服务端兜底） ----
+
+    def test_tc03_privacy_redaction(self):
+        self._create_project()
+        traj = {
+            "capturedWindowMs": 20000,
+            "events": [
+                {"seq": 1, "t": 0, "type": "api", "method": "POST", "url": "/api/login",
+                 "status": 500, "respSnippet": '{"username":"a","password":"secret123","token":"tk"}'},
+            ],
+        }
+        r = self._submit(trajectory=traj)
+        self.assertEqual(r.status_code, 200, r.text)
+        snippet = r.json()["data"]["feedback"]["trajectory"]["events"][0]["respSnippet"]
+        self.assertNotIn("secret123", snippet)
+        self.assertNotIn('"tk"', snippet)
+        self.assertIn("***", snippet)
+
+    # ---- TC-04 限流 ----
+
+    def test_tc04_rate_limit(self):
+        self._create_project()
+        for i in range(5):
+            r = self._submit(fingerprint="tc_fp_limit", content=f"第{i + 1}条")
+            self.assertEqual(r.status_code, 200, r.text)
+        r = self._submit(fingerprint="tc_fp_limit", content="第6条应被限流")
+        self.assertEqual(r.status_code, 429)
+
+    # ---- TC-05 Origin 白名单 ----
+
+    def test_tc05_origin_whitelist(self):
+        self._create_project(origins=["https://t.offerkiller.new123.vip"])
+        r = self._submit(headers={"Origin": "https://evil.example.com"})
+        self.assertEqual(r.status_code, 403)
+        r = self._submit(headers={"Origin": "https://t.offerkiller.new123.vip"})
+        self.assertEqual(r.status_code, 200, r.text)
+
+    # ---- TC-06 未绑定用户不发分 ----
+
+    def test_tc06_no_user_no_points(self):
+        self._create_project()
+        payload = {
+            "projectKey": "tc_offerkiller", "problemType": "bug",
+            "content": "没登录的反馈", "fingerprint": "tc_fp_anon",
+            "pageUrl": "/x", "trajectory": {"capturedWindowMs": 0, "events": []},
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()["data"]
+        self.assertEqual(data["rewardPoints"], 0)
+        self.assertIsNone(data["balance"])
+
+        s = SessionFactory()
+        try:
+            self.assertEqual(s.query(WidgetPointLedgerModel).filter(
+                WidgetPointLedgerModel.holder_fingerprint == "tc_fp_anon",
+            ).count(), 0)
+        finally:
+            s.close()
+
+    # ---- TC-07 分诊规则 ----
+
+    def test_tc07_triage_rules(self):
+        self._create_project()
+        r = self._submit(problem_type="suggestion", content="希望支持导出", page_url="/other")
+        self.assertEqual(r.json()["data"]["priority"], "P3")  # suggestion → P3
+
+        # 同页第5条 bug → hot + 优先级不低于 P1
+        priorities = []
+        hots = []
+        for i in range(5):
+            r = self._submit(fingerprint=f"tc_fp_hot_{i}", page_url="/interview", problem_type="bug")
+            self.assertEqual(r.status_code, 200, r.text)
+            priorities.append(r.json()["data"]["priority"])
+            hots.append(r.json()["data"]["hot"])
+        self.assertEqual(priorities, ["P1"] * 5)  # bug 本身就是 P1（封顶）
+        self.assertEqual(hots, [False, False, False, False, True])  # 第5条触发 hot
+
+    # ---- TC-08 回调验签 + 重试 ----
+
+    def test_tc08_callback_signature_and_retry(self):
+        # 独立 mock 实例，避免与其他用例的后台投递任务互相干扰
+        receiver = MockRewardReceiver()
+        self.addCleanup(receiver.stop)
+        self._create_project(callback_url=receiver.url)
+        receiver.requests.clear()
+        receiver.status_sequence = [500, 500, 200]
+        r = self._submit()
+        self.assertEqual(r.status_code, 200, r.text)
+        fb_id = r.json()["data"]["feedbackId"]
+
+        deadline = time_mod.time() + 15
+        ev_status = None
+        ev_attempts = 0
+        while time_mod.time() < deadline:
+            s = SessionFactory()
+            try:
+                ev = s.query(WidgetRewardEventModel).filter(
+                    WidgetRewardEventModel.feedback_id == fb_id).first()
+                ev_status = ev.status if ev else None
+                ev_attempts = ev.attempts if ev else 0
+            finally:
+                s.close()
+            if ev_status == "success":
+                break
+            time_mod.sleep(0.1)
+        self.assertEqual(len(receiver.requests), 3, "应重试到第3次成功")
+        self.assertEqual(ev_status, "success", "投递应最终成功")
+
+        secret = self._get_project_secret()
+        req = receiver.requests[-1]
+        body = req["body"]
+        ts = req["headers"].get("x-widget-timestamp", "")
+        sig = req["headers"].get("x-widget-signature", "")
+        expected = "sha256=" + hmac_lib.new(
+            secret.encode(), f"{ts}.{body}".encode(), hashlib.sha256
+        ).hexdigest()
+        self.assertEqual(sig, expected, "HMAC 签名验签必须通过")
+        payload = json.loads(body)
+        self.assertEqual(payload["user"]["hostUserId"], "u_1001")
+        self.assertEqual(payload["points"], 10)
+        self.assertTrue(payload["eventId"])
+
+        self.assertEqual(ev_attempts, 3)
+
+    # ---- TC-09 增量对账 ----
+
+    def test_tc09_reward_events_pull(self):
+        self._create_project(callback_url=self.receiver.url)
+        self.receiver.requests.clear()
+        r = self._submit()
+        self.assertEqual(r.status_code, 200, r.text)
+        secret = self._get_project_secret()
+
+        # 无 secret / 错 secret → 401
+        r0 = self.client.get("/api/v1/widget/public/reward-events?project_key=tc_offerkiller")
+        self.assertEqual(r0.status_code, 401)
+        r0 = self.client.get("/api/v1/widget/public/reward-events?project_key=tc_offerkiller",
+                             headers={"X-Widget-Project-Secret": "wrong"})
+        self.assertEqual(r0.status_code, 401)
+
+        # 正确 secret → 返回事件
+        r1 = self.client.get("/api/v1/widget/public/reward-events?project_key=tc_offerkiller",
+                             headers={"X-Widget-Project-Secret": secret})
+        self.assertEqual(r1.status_code, 200, r1.text)
+        events = r1.json()["data"]["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["payload"]["points"], 10)
+
+        # since_event_id 增量：锚点之后无新事件 → 空
+        r2 = self.client.get(
+            f"/api/v1/widget/public/reward-events?project_key=tc_offerkiller&since_event_id={events[0]['eventId']}",
+            headers={"X-Widget-Project-Secret": secret})
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(len(r2.json()["data"]["events"]), 0)
+
+    # ---- TC-13 统计 ----
+
+    def test_tc13_stats(self):
+        self._create_project()
+        self._submit(problem_type="bug", page_url="/interview")
+        self._submit(fingerprint="tc_fp_2", problem_type="suggestion", page_url="/interview")
+        r = self.client.get("/api/v1/widget/agent/stats?project_key=tc_offerkiller&days=7",
+                            headers={"X-Widget-Agent-Key": AGENT_KEY})
+        self.assertEqual(r.status_code, 200, r.text)
+        stats = r.json()["data"]
+        self.assertEqual(stats["total"], 2)
+        self.assertEqual(stats["byType"].get("bug"), 1)
+        self.assertEqual(stats["byType"].get("suggestion"), 1)
+        # topIssues 按 (类型+页面) 分桶：bug/interview 与 suggestion/interview 是两桶
+        self.assertEqual(len(stats["topIssues"]), 2)
+        issue_urls = {e["pageUrl"] for e in stats["topIssues"]}
+        self.assertEqual(issue_urls, {"/interview"})
+
+    # ---- TC-14 RAGFlow 降级（未配置时咨询转为普通反馈） ----
+
+    def test_tc14_ragflow_fallback(self):
+        self._create_project(chat_id="tc_chat")
+        r = self._submit(problem_type="question", content="怎么拉人进会议？")
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()["data"]
+        self.assertIn("人工回复", data["answer"])  # 降级文案
+
+    # ---- TC-15 Agent 接口 ----
+
+    def test_tc15_agent_endpoints(self):
+        self._create_project()
+        r = self._submit()
+        fb_id = r.json()["data"]["feedbackId"]
+
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        # 错 key → 401
+        r_bad = self.client.get("/api/v1/widget/agent/feedbacks",
+                                headers={"X-Widget-Agent-Key": "wrong"})
+        self.assertEqual(r_bad.status_code, 401)
+
+        # list / get / stats / export
+        r_list = self.client.get("/api/v1/widget/agent/feedbacks?project_key=tc_offerkiller", headers=h)
+        self.assertEqual(r_list.status_code, 200)
+        self.assertEqual(r_list.json()["data"]["total"], 1)
+
+        r_get = self.client.get(f"/api/v1/widget/agent/feedbacks/{fb_id}", headers=h)
+        self.assertEqual(r_get.status_code, 200)
+        self.assertIn("trajectory", r_get.json()["data"])
+
+        r_exp = self.client.get("/api/v1/widget/agent/export?project_key=tc_offerkiller", headers=h)
+        self.assertEqual(r_exp.status_code, 200)
+        line = json.loads(r_exp.text.strip().splitlines()[0])
+        self.assertEqual(line["id"], fb_id)
+
+        # patch 回写（自动加 [agent] 前缀）
+        r_patch = self.client.patch(f"/api/v1/widget/agent/feedbacks/{fb_id}",
+                                    json={"status": "resolved", "adminNote": "已修复：按钮事件未绑定"},
+                                    headers=h)
+        self.assertEqual(r_patch.status_code, 200, r_patch.text)
+        self.assertEqual(r_patch.json()["data"]["status"], "resolved")
+        self.assertTrue(r_patch.json()["data"]["adminNote"].startswith("[agent]"))
+
+    # ---- TC-16 Agent 越权（agent 不能建项目/访问其他后台） ----
+
+    def test_tc16_agent_scope_limited(self):
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        # agent key 走不到后台管理接口（缺 JWT）
+        r = self.client.post("/api/v1/widget/projects", json={"name": "x"}, headers=h)
+        self.assertIn(r.status_code, (401, 403))
+        r = self.client.get("/api/v1/record/list", headers=h)
+        # 非 widget 端点在独立部署下 404（端点不存在=无暴露）同样安全
+        self.assertIn(r.status_code, (401, 403, 404))
+
+    # ================== 加固/边界补充用例（第二阶段安全与并发测试） ==================
+
+    # ---- X01 XSS 注入面：坐标/状态值格式强校验 ----
+
+    def test_x01_xss_trajectory_hardened(self):
+        """恶意轨迹注入：x/y 非百分比、status 非数字、字符串带 HTML —— 必须全部被清洗"""
+        self._create_project()
+        traj = {"capturedWindowMs": 20000, "events": [
+            {"seq": 1, "t": 0, "type": "click", "target": "按钮", "selector": "b",
+             "x": "\"><img src=x onerror=alert(1)>", "y": "50%;background:url(javascript:x)",
+             "pageUrl": "/p"},
+            {"seq": 2, "t": 1, "type": "api", "method": "GET", "url": "/x",
+             "status": "<script>alert(1)</script>", "durationMs": "evil"},
+            {"seq": 3, "t": 2, "type": "click", "target": "正常", "selector": "c",
+             "x": "33.3%", "y": "66.6%", "pageUrl": "/p"},
+        ]}
+        r = self._submit(trajectory=traj)
+        self.assertEqual(r.status_code, 200, r.text)
+        events = r.json()["data"]["feedback"]["trajectory"]["events"]
+        dump = json.dumps(events, ensure_ascii=False)
+        self.assertNotIn("<script>", dump)
+        self.assertNotIn("img src", dump)
+        self.assertNotIn("javascript:", dump)
+        # 恶意 x/y 被丢弃，合法 x/y 保留
+        click1 = next(e for e in events if e.get("target") == "按钮")
+        self.assertNotIn("x", click1)
+        click2 = next(e for e in events if e.get("target") == "正常")
+        self.assertEqual(click2["x"], "33.3%")
+        self.assertEqual(click2["y"], "66.6%")
+        # 非数字 status/durationMs 被整键丢弃
+        api_ev = next(e for e in events if e["type"] == "api")
+        self.assertNotIn("status", api_ev)
+        self.assertNotIn("durationMs", api_ev)
+
+    # ---- X02 体积上限：80 事件超长 URL -> 截到 60 条且 ≤32KB ----
+
+    def test_x02_oversized_trajectory_capped(self):
+        self._create_project()
+        traj = {"capturedWindowMs": 20000, "events": [
+            {"seq": i, "t": i, "type": "click", "target": "x" * 400, "selector": "y" * 400,
+             "x": "10%", "y": "10%", "pageUrl": "/p"} for i in range(80)
+        ]}
+        r = self._submit(trajectory=traj)
+        self.assertEqual(r.status_code, 200, r.text)
+        t = r.json()["data"]["feedback"]["trajectory"]
+        self.assertLessEqual(len(t["events"]), 60)
+        self.assertLessEqual(len(json.dumps(t, ensure_ascii=False)), 32 * 1024)
+
+    # ---- X03 回归：requires_user=False 时匿名提交不得 500（ledger NOT NULL） ----
+
+    def test_x03_anonymous_with_optional_user_no_crash(self):
+        self._create_project(key="tc_optuser", points=10, requires_user=0)
+        payload = {
+            "projectKey": "tc_optuser", "problemType": "bug",
+            "content": "未绑定用户的可选项目", "fingerprint": "tc_fp_opt",
+            "pageUrl": "/x", "trajectory": {"capturedWindowMs": 0, "events": []},
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["rewardPoints"], 0)
+
+    # ---- X04 并发正确性：20 并发同用户提交 -> balance_after 严格 10..200 不重不漏 ----
+
+    def test_x04_concurrent_balance_integrity(self):
+        self._create_project(key="tc_race", points=10)
+
+        def worker(i):
+            c = TestClient(app)
+            payload = {
+                "projectKey": "tc_race", "problemType": "bug",
+                "content": f"并发第{i}条", "hostUserId": "u_race",
+                "fingerprint": f"tc_race_fp_{i}", "pageUrl": "/race",
+                "trajectory": {"capturedWindowMs": 0, "events": []},
+            }
+            r = c.post("/api/v1/widget/public/feedback", json=payload)
+            return r.status_code
+
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            codes = list(ex.map(worker, range(20)))
+        self.assertTrue(all(c == 200 for c in codes), f"有并发提交失败: {codes}")
+
+        s = SessionFactory()
+        try:
+            ledgers = s.query(WidgetPointLedgerModel).filter(
+                WidgetPointLedgerModel.host_user_id == "u_race").all()
+            self.assertEqual(len(ledgers), 20)
+            self.assertEqual(sum(l.points for l in ledgers), 200)
+            self.assertEqual(sorted(l.balance_after for l in ledgers),
+                             list(range(10, 201, 10)), "balance_after 必须严格递增不重不漏")
+        finally:
+            s.close()
+
+    # ---- X05 RAGFlow 成功路径（mock RAGFlow 真实 HTTP 调用） ----
+
+    def test_x05_ragflow_success_path(self):
+        class RagflowMock(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                body = json.dumps({"code": 0, "data": {"answer": "MOCK_ANSWER: 进入会议大厅后点邀请按钮"}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        mock = ThreadingHTTPServer(("127.0.0.1", 0), RagflowMock)
+        port = mock.server_address[1]
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        widget_cfg = settings._config.setdefault("widget", {})
+        old_url, old_key = widget_cfg.get("ragflow_base_url"), widget_cfg.get("ragflow_api_key")
+        widget_cfg["ragflow_base_url"] = f"http://127.0.0.1:{port}"
+        widget_cfg["ragflow_api_key"] = "test-ragflow-key"
+        try:
+            self._create_project(key="tc_rag", chat_id="tc_chat_x")
+            r = self._submit(project_key="tc_rag", problem_type="question", content="怎么拉人进会议？",
+                             fingerprint="tc_fp_rag", page_url="/app")
+            self.assertEqual(r.status_code, 200, r.text)
+            data = r.json()["data"]
+            self.assertEqual(data["answer"], "MOCK_ANSWER: 进入会议大厅后点邀请按钮")
+            s = SessionFactory()
+            try:
+                fb = s.query(WidgetFeedbackModel).filter(
+                    WidgetFeedbackModel.fingerprint == "tc_fp_rag").first()
+                self.assertEqual(fb.answer_text, "MOCK_ANSWER: 进入会议大厅后点邀请按钮")
+            finally:
+                s.close()
+        finally:
+            widget_cfg["ragflow_base_url"], widget_cfg["ragflow_api_key"] = old_url, old_key
+            mock.shutdown()
+            mock.server_close()
+
+    # ---- X06 项目停用/不存在 ----
+
+    def test_x06_disabled_and_unknown_project(self):
+        self._create_project(key="tc_off")
+        tok = self._admin_token()
+        s = SessionFactory()
+        try:
+            p = s.query(WidgetProjectModel).filter(WidgetProjectModel.project_key == "tc_off").first()
+            p.enabled = 0
+            s.commit()
+        finally:
+            s.close()
+        r = self.client.get("/api/v1/widget/public/config?project_key=tc_off")
+        self.assertEqual(r.status_code, 403)
+        r = self._submit(project_key="tc_off")
+        self.assertEqual(r.status_code, 403)
+        r = self.client.get("/api/v1/widget/public/config?project_key=tc_nope")
+        self.assertEqual(r.status_code, 404)
+        r = self._submit(project_key="tc_nope")
+        self.assertEqual(r.status_code, 404)
+
+    # ---- X07 0 分值项目：不发分也不写 outbox ----
+
+    def test_x07_zero_points_no_outbox(self):
+        self._create_project(key="tc_zero", points=0)
+        r = self._submit(project_key="tc_zero", fingerprint="tc_fp_zero")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["rewardPoints"], 0)
+        self.assertFalse(r.json()["data"]["rewardNotified"])
+        s = SessionFactory()
+        try:
+            fb_id = r.json()["data"]["feedbackId"]
+            self.assertEqual(s.query(WidgetRewardEventModel).filter(
+                WidgetRewardEventModel.feedback_id == fb_id).count(), 0)
+        finally:
+            s.close()
+
+    # ---- X08 中文/emoji 内容完整存储 ----
+
+    def test_x08_unicode_content(self):
+        self._create_project()
+        content = "面试到一半卡住了😂 建议加个「重新连接」按钮～中文测试✅"
+        r = self._submit(content=content, fingerprint="tc_fp_uni")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["feedback"]["content"], content)
+
+    # ---- X09 无 pageUrl 提交不崩、不误触发 hot ----
+
+    def test_x09_no_page_url(self):
+        self._create_project()
+        payload = {
+            "projectKey": "tc_offerkiller", "problemType": "bug",
+            "content": "没带页面地址", "hostUserId": "u_1001",
+            "fingerprint": "tc_fp_nopage", "trajectory": {"capturedWindowMs": 0, "events": []},
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertFalse(r.json()["data"]["hot"])
+
+    # ---- X10 stats 聚合与暴力遍历等价（含 NULL page_url 样本） ----
+
+    def test_x10_stats_groupby_equivalence(self):
+        self._create_project()
+        rows = [
+            ("bug", "/a"), ("bug", "/a"), ("bug", None), ("suggestion", "/a"),
+            ("experience", None), ("question", "/b"), ("other", None),
+        ]
+        for i, (ptype, page) in enumerate(rows):
+            payload = {
+                "projectKey": "tc_offerkiller", "problemType": ptype,
+                "content": f"等价性样本{i}", "hostUserId": "u_eq",
+                "fingerprint": f"tc_fp_eq_{i}", "pageUrl": page,
+                "trajectory": {"capturedWindowMs": 0, "events": []},
+            }
+            r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+            self.assertEqual(r.status_code, 200, r.text)
+
+        r = self.client.get("/api/v1/widget/agent/stats?project_key=tc_offerkiller&days=7",
+                            headers={"X-Widget-Agent-Key": AGENT_KEY})
+        stats = r.json()["data"]
+        # 暴力基线（直接查 DB 重算）
+        s = SessionFactory()
+        try:
+            from datetime import timedelta
+            proj = s.query(WidgetProjectModel).filter(
+                WidgetProjectModel.project_key == "tc_offerkiller").first()
+            fb_rows = s.query(WidgetFeedbackModel).filter(
+                WidgetFeedbackModel.project_id == proj.id).all()
+            exp_type, exp_page = {}, {}
+            for fb in fb_rows:
+                exp_type[fb.problem_type] = exp_type.get(fb.problem_type, 0) + 1
+                key = (fb.problem_type, fb.page_url or "")
+                exp_page[key] = exp_page.get(key, 0) + 1
+        finally:
+            s.close()
+        self.assertEqual(stats["byType"], exp_type)
+        top_map = {(t["problemType"], t["pageUrl"]): t["count"] for t in stats["topIssues"]}
+        for key, cnt in exp_page.items():
+            self.assertEqual(top_map.get(key), cnt, f"topIssues 分桶不符: {key}")
+
+    # ---- X11 用户身份识别来源随提交入库（TC-30） ----
+
+    def test_x11_user_source_stored(self):
+        self._create_project()
+        payload = {
+            "projectKey": "tc_offerkiller", "problemType": "bug",
+            "content": "带身份来源的反馈", "hostUserId": "u_src",
+            "userSource": "endpoint", "fingerprint": "tc_fp_src",
+            "pageUrl": "/x", "trajectory": {"capturedWindowMs": 0, "events": []},
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["feedback"]["userSource"], "endpoint")
+        s = SessionFactory()
+        try:
+            fb = s.query(WidgetFeedbackModel).filter(
+                WidgetFeedbackModel.fingerprint == "tc_fp_src").first()
+            self.assertEqual(fb.user_source, "endpoint")
+            self.assertEqual(fb.host_user_id, "u_src")
+        finally:
+            s.close()
+
+        # 不带 userSource（匿名/未识别）→ 存 NULL
+        payload2 = dict(payload, fingerprint="tc_fp_src2", hostUserId=None, userSource=None)
+        r2 = self.client.post("/api/v1/widget/public/feedback", json=payload2)
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertIsNone(r2.json()["data"]["feedback"]["userSource"])
+
+    # ================== 第三阶段：会话行为流 + 截图 ==================
+
+    def _enable_features(self):
+        widget_cfg = settings._config.setdefault("widget", {})
+        widget_cfg["behavior_enabled"] = True
+        widget_cfg["screenshot_enabled"] = True
+
+    # ---- TC-32 会话行为流：批量入库 / 上限拒绝 / 反馈详情关联返回 ----
+
+    def test_tc32_behavior_events(self):
+        self._enable_features()
+        self._create_project()
+        AK = {"X-Widget-Agent-Key": AGENT_KEY}
+        sess = "sess_tc32"
+
+        # 批量上报（含恶意事件——服务端复用轨迹清洗）
+        events = [
+            {"t": 0, "type": "pageview", "url": "/interview", "title": "模拟面试"},
+            {"t": 1000, "type": "click", "target": "按钮『开始』", "selector": "button.start",
+             "x": "50.0%", "y": "30.0%", "pageUrl": "/interview"},
+            {"t": 1200, "type": "api", "method": "POST", "url": "/api/start", "status": 500,
+             "durationMs": 100, "respSnippet": '{"password":"secret1"}'},
+            {"t": 1500, "type": "click", "target": "evil", "selector": "x",
+             "x": "\"><img src=x>", "y": "10%", "pageUrl": "/interview"},
+        ]
+        r = self.client.post("/api/v1/widget/public/behavior", json={
+            "projectKey": "tc_offerkiller", "sessionId": sess,
+            "fingerprint": "tc_fp_bh", "hostUserId": "u_bh", "events": events,
+        })
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["saved"], 4)
+
+        # 未开启时拒绝
+        settings._config.setdefault("widget", {})["behavior_enabled"] = False
+        r0 = self.client.post("/api/v1/widget/public/behavior", json={
+            "projectKey": "tc_offerkiller", "sessionId": sess + "2", "events": events})
+        self.assertEqual(r0.status_code, 403)
+        self._enable_features()
+
+        # 反馈提交（同 session）→ 详情返回关联行为流，恶意 x/y 被清洗
+        rfb = self._submit(fingerprint="tc_fp_bh", page_url="/interview")
+        self.assertEqual(rfb.status_code, 200, rfb.text)
+        fb_id = rfb.json()["data"]["feedbackId"]
+        payload = {"projectKey": "tc_offerkiller", "problemType": "bug",
+                   "content": "行为流关联验证", "hostUserId": "u_bh",
+                   "fingerprint": "tc_fp_bh", "sessionId": sess,
+                   "pageUrl": "/interview", "trajectory": {"capturedWindowMs": 0, "events": []}}
+        rfb2 = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        fb_id = rfb2.json()["data"]["feedbackId"]
+
+        rd = self.client.get(f"/api/v1/widget/agent/feedbacks/{fb_id}", headers=AK)
+        self.assertEqual(rd.status_code, 200, rd.text)
+        bh = rd.json()["data"]["behaviorEvents"]
+        self.assertEqual(len(bh), 4)
+        self.assertEqual([e["type"] for e in bh], ["pageview", "click", "api", "click"])
+        dump = json.dumps(bh, ensure_ascii=False)
+        self.assertNotIn("img src", dump)      # 恶意坐标被清洗
+        self.assertNotIn("secret1", dump)      # 响应片段脱敏
+        self.assertIn("***", dump)
+
+        # 错误 key 不能读
+        r401 = self.client.get(f"/api/v1/widget/agent/feedbacks/{fb_id}",
+                               headers={"X-Widget-Agent-Key": "bad"})
+        self.assertEqual(r401.status_code, 401)
+
+    def test_tc32b_behavior_session_cap(self):
+        """单会话容量封顶：超过 behavior_session_max_events 拒绝"""
+        self._enable_features()
+        settings._config.setdefault("widget", {})["behavior_session_max_events"] = 5
+        try:
+            self._create_project()
+            sess = "sess_cap"
+            ok = self.client.post("/api/v1/widget/public/behavior", json={
+                "projectKey": "tc_offerkiller", "sessionId": sess,
+                "fingerprint": "tc_fp_cap",
+                "events": [{"t": i, "type": "pageview", "url": "/p"} for i in range(5)],
+            })
+            self.assertEqual(ok.status_code, 200, ok.text)
+            full = self.client.post("/api/v1/widget/public/behavior", json={
+                "projectKey": "tc_offerkiller", "sessionId": sess,
+                "fingerprint": "tc_fp_cap",
+                "events": [{"t": 99, "type": "pageview", "url": "/p"}],
+            })
+            self.assertEqual(full.status_code, 429)
+        finally:
+            settings._config.setdefault("widget", {})["behavior_session_max_events"] = 800
+
+    # ---- TC-33 截图：合法存库 / 非法拒绝 / 详情返回 ----
+
+    def test_tc33_screenshot(self):
+        self._enable_features()
+        self._create_project()
+        shot = "data:image/jpeg;base64," + "A" * 2000  # 形似的合法 dataURL
+
+        r = self._submit(fingerprint="tc_fp_shot", trajectory=None)
+        # 带截图提交
+        payload = {
+            "projectKey": "tc_offerkiller", "problemType": "bug",
+            "content": "截图验证", "hostUserId": "u_shot",
+            "fingerprint": "tc_fp_shot", "sessionId": "sess_shot",
+            "pageUrl": "/x", "screenshot": shot,
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        fb_id = r.json()["data"]["feedbackId"]
+        self.assertTrue(r.json()["data"]["feedback"]["hasScreenshot"])
+
+        # agent 详情：默认不带大字段，include_screenshot=true 才返回
+        AK = {"X-Widget-Agent-Key": AGENT_KEY}
+        rd1 = self.client.get(f"/api/v1/widget/agent/feedbacks/{fb_id}", headers=AK)
+        self.assertNotIn("screenshot", rd1.json()["data"])
+        self.assertTrue(rd1.json()["data"]["hasScreenshot"])
+        rd2 = self.client.get(f"/api/v1/widget/agent/feedbacks/{fb_id}?include_screenshot=true",
+                              headers=AK)
+        self.assertEqual(rd2.json()["data"]["screenshot"], shot)
+
+        # 非法 dataURL → 丢弃不崩
+        bad = dict(payload, fingerprint="tc_fp_shot2", screenshot="javascript:alert(1)")
+        r2 = self.client.post("/api/v1/widget/public/feedback", json=bad)
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertFalse(r2.json()["data"]["feedback"]["hasScreenshot"])
+    # ================== 第四阶段：反馈者角色 + 圈选元素 ==================
+
+    # ---- TC-40 反馈者角色：合法入库 / 筛选 / 非法回落 user ----
+
+    def test_tc40_reporter_roles(self):
+        self._create_project()
+        base = {
+            "projectKey": "tc_offerkiller", "problemType": "bug",
+            "pageUrl": "/role", "trajectory": {"capturedWindowMs": 0, "events": []},
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=dict(base,
+            content="PM 提的需求反馈", hostUserId="u_pm", fingerprint="tc_fp_pm", reporterRole="pm"))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["feedback"]["reporterRole"], "pm")
+        r2 = self.client.post("/api/v1/widget/public/feedback", json=dict(base,
+            content="测试同学的 bug", hostUserId="u_qa", fingerprint="tc_fp_qa", reporterRole="tester"))
+        self.assertEqual(r2.json()["data"]["feedback"]["reporterRole"], "tester")
+        r3 = self.client.post("/api/v1/widget/public/feedback", json=dict(base,
+            content="非法角色应回落", fingerprint="tc_fp_hack", reporterRole="hacker"))
+        self.assertEqual(r3.json()["data"]["feedback"]["reporterRole"], "user")
+
+        # 列表按角色筛选
+        lst = self.client.get("/api/v1/widget/agent/feedbacks?project_key=tc_offerkiller&reporter_role=pm",
+                               headers={"X-Widget-Agent-Key": AGENT_KEY})
+        data = lst.json()["data"]
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["list"][0]["reporterRole"], "pm")
+
+    # ---- TC-41 圈选元素：合法保留 / 非法 rect 丢弃 / 详情与导出返回 ----
+
+    def test_tc41_picked_element(self):
+        self._create_project()
+        payload = {
+            "projectKey": "tc_offerkiller", "problemType": "bug",
+            "content": "这个按钮点不动", "hostUserId": "u_pick", "fingerprint": "tc_fp_pick",
+            "pageUrl": "/pick", "reporterRole": "tester",
+            "pickedElement": {
+                "tag": "button", "text": "开始面试", "selector": "div.panel>button.start-btn",
+                "rect": {"x": "62.0%", "y": "48.0%", "w": "><img src=x>", "h": "6.0%", "evil": "1"},
+                "pageUrl": "/pick", "onclick": "should-drop",
+            },
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        fb_id = r.json()["data"]["feedbackId"]
+        pe = r.json()["data"]["feedback"]["pickedElement"]
+        self.assertEqual(pe["tag"], "button")
+        self.assertEqual(pe["text"], "开始面试")
+        self.assertEqual(pe["rect"]["x"], "62.0%")
+        self.assertNotIn("w", pe)            # 非法 rect 值整键丢弃
+        self.assertNotIn("evil", pe["rect"])
+        self.assertNotIn("onclick", pe)      # 白名单外字段丢弃
+
+        det = self.client.get(f"/api/v1/widget/agent/feedbacks/{fb_id}",
+                              headers={"X-Widget-Agent-Key": AGENT_KEY})
+        d = det.json()["data"]
+        self.assertEqual(d["reporterRole"], "tester")
+        self.assertEqual(d["pickedElement"]["selector"], "div.panel>button.start-btn")
+
+        # 空/畸形 pickedElement 不崩
+        r2 = self.client.post("/api/v1/widget/public/feedback", json=dict(payload,
+            content="没圈元素", fingerprint="tc_fp_pick2", pickedElement="not-a-dict"))
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertIsNone(r2.json()["data"]["feedback"]["pickedElement"])
+
+
+if __name__ == "__main__":
+    unittest.main()

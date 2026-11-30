@@ -1,0 +1,54 @@
+services:
+  db:
+    image: mysql:8.0
+    container_name: happy-feedback-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-widget123}
+      MYSQL_DATABASE: feedback_widget
+      TZ: Asia/Shanghai
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - widget_db:/var/lib/mysql
+    ports:
+      - "8701:3306"   # 开发/测试用：本机直连跑 pytest（生产可删）
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-widget123}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build: ./server
+    image: happy-feedback:latest
+    container_name: happy-feedback
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${WIDGET_PORT:-8700}:8700"
+    environment:
+      TZ: Asia/Shanghai
+      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-widget123}@db:3306/feedback_widget?charset=utf8mb4
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:-please-change-me-in-production}
+      WIDGET_AGENT_KEY: ${WIDGET_AGENT_KEY:-}
+      WIDGET_BEHAVIOR_ENABLED: ${WIDGET_BEHAVIOR_ENABLED:-false}
+      WIDGET_SCREENSHOT_ENABLED: ${WIDGET_SCREENSHOT_ENABLED:-false}
+      WIDGET_RAGFLOW_BASE_URL: ${WIDGET_RAGFLOW_BASE_URL:-}
+      WIDGET_RAGFLOW_API_KEY: ${WIDGET_RAGFLOW_API_KEY:-}
+    # 目标系统发奖回调与 RAGFlow 若在宿主机，需要解析 host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # SDK 源码热更新（改 SDK 无需重建镜像）
+      - ./sdk:/app/sdk
+      # 管理后台壳热更新（改壳无需重建镜像）
+      - ./server/app/admin-ui:/app/app/admin-ui
+
+volumes:
+  widget_db:
+    name: feedback-widget-oss_widget_db
+    external: true

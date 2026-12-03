@@ -48,11 +48,12 @@ class WidgetProjectUpsertRequest(BaseModel):
     rewardCallbackSecret: Optional[str] = Field(None, description="验签密钥，不传自动生成")
     ragflowChatId: Optional[str] = Field(None, description="RAGFlow 问答助手ID")
     enabled: bool = Field(True)
+    captureLevel: Optional[str] = Field(None, description="采集级别 user/test，空=不改/默认 user")
     remark: Optional[str] = Field(None)
 
 
 class WidgetFeedbackPatchRequest(BaseModel):
-    status: Optional[str] = Field(None, description="pending/triaged/resolved/wontfix/spam")
+    status: Optional[str] = Field(None, description="pending_fix/fixing/fixed/accepted/wontfix/spam")
     priority: Optional[str] = Field(None, description="P1~P4")
     adminNote: Optional[str] = Field(None, description="处理说明")
 
@@ -60,6 +61,11 @@ class WidgetFeedbackPatchRequest(BaseModel):
 def _slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9_]+", "-", str(name).lower()).strip("-_")
     return slug or "project"
+
+
+def _norm_capture_level(value: Optional[str]) -> str:
+    level = str(value or "user").strip().lower()
+    return level if level in ("user", "test") else "user"
 
 
 def _get_project_or_404(session: Session, project_id: str) -> WidgetProjectModel:
@@ -108,6 +114,7 @@ async def create_widget_project(
         reward_callback_secret=(body.rewardCallbackSecret or "").strip()[:128] or f"whsec_{_secrets.token_hex(16)}",
         ragflow_chat_id=(body.ragflowChatId or "").strip()[:128] or None,
         enabled=1 if body.enabled else 0,
+        capture_level=_norm_capture_level(body.captureLevel),
         remark=(body.remark or "").strip()[:255] or None,
     )
     session.add(project)
@@ -142,6 +149,8 @@ async def update_widget_project(
         project.reward_callback_secret = body.rewardCallbackSecret.strip()[:128] or None
     project.ragflow_chat_id = (body.ragflowChatId or "").strip()[:128] or None
     project.enabled = 1 if body.enabled else 0
+    if body.captureLevel is not None:  # 空=None=保持原级别；显式传 user/test 才覆盖
+        project.capture_level = _norm_capture_level(body.captureLevel)
     project.remark = (body.remark or "").strip()[:255] or None
     session.commit()
     return {"data": project_to_dict(project, include_secret=True)}

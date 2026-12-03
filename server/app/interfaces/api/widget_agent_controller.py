@@ -38,7 +38,7 @@ def _http(e: WidgetError) -> HTTPException:
 
 
 class AgentFeedbackPatchRequest(BaseModel):
-    status: Optional[str] = Field(None, description="pending/triaged/resolved/wontfix/spam")
+    status: Optional[str] = Field(None, description="pending_fix/fixing/fixed/accepted/wontfix/spam")
     priority: Optional[str] = Field(None, description="P1~P4")
     adminNote: Optional[str] = Field(None, description="修复/分诊说明（自动加 [agent] 前缀）")
 

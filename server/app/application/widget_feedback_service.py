@@ -44,7 +44,9 @@ PRIORITY_BY_TYPE = {
 
 PRIORITY_ORDER = {"P1": 1, "P2": 2, "P3": 3, "P4": 4}
 
-FEEDBACK_STATUSES = ("pending", "triaged", "resolved", "wontfix", "spam")
+FEEDBACK_STATUSES = ("pending_fix", "fixing", "fixed", "accepted", "wontfix", "spam")
+ACCEPTANCE_STATUSES = ("pending", "passed", "failed")
+CAPTURE_LEVELS = ("user", "test")  # 顺序即严格度：env 上限按此裁剪项目级别
 
 # 反馈者角色：实际用户 / 产品经理 / 测试人员
 REPORTER_ROLES = ("user", "pm", "tester")
@@ -368,6 +370,19 @@ def _sanitize_picked_elements(items: Any) -> List[Dict[str, Any]]:
     return out
 
 
+def effective_capture_level(project_level: Any) -> str:
+    """项目采集级别被 env 上限（widget.capture_max_level，默认 test）裁剪：user < test。"""
+    from app.shared.config import settings
+
+    level = str(project_level or "user").lower()
+    if level not in CAPTURE_LEVELS:
+        level = "user"
+    cap = str(settings.get("widget.capture_max_level", "test") or "test").lower()
+    if cap not in CAPTURE_LEVELS:
+        cap = "test"
+    return level if CAPTURE_LEVELS.index(level) <= CAPTURE_LEVELS.index(cap) else cap
+
+
 def _validate_screenshot(dataurl: Any) -> Optional[str]:
     """截图 dataURL 校验：只收 jpeg/png base64，尺寸上限可配（防滥用）"""
     from app.shared.config import settings
@@ -536,7 +551,8 @@ def submit_feedback(session: Session, payload: Dict[str, Any], request) -> Dict[
         event_count=len(trajectory.get("events", [])),
         session_id=str(payload.get("sessionId") or "")[:64] or None,
         screenshot=_validate_screenshot(payload.get("screenshot")),
-        status="pending",
+        status="pending_fix",
+        capture_level=effective_capture_level(project.capture_level),
         priority=priority,
         hot=hot,
         client_ip=client_ip,
@@ -651,6 +667,14 @@ def feedback_to_dict(fb: WidgetFeedbackModel, include_trajectory: bool = False,
         "priority": fb.priority,
         "hot": bool(fb.hot),
         "rewardPoints": fb.reward_points,
+        "fixReport": fb.fix_report,
+        "aiAcceptance": fb.ai_acceptance or "pending",
+        "devAcceptance": fb.dev_acceptance or "pending",
+        "qaAcceptance": fb.qa_acceptance or "pending",
+        "captureLevel": getattr(fb, "capture_level", None) or "user",
+        "hasRecording": bool(fb.recording_path),
+        "fixedAt": fb.fixed_at.isoformat(timespec="seconds") if getattr(fb, "fixed_at", None) else None,
+        "acceptedAt": fb.accepted_at.isoformat(timespec="seconds") if getattr(fb, "accepted_at", None) else None,
         "answerText": fb.answer_text,
         "adminNote": fb.admin_note,
         "createDate": fb.create_date.isoformat(timespec="seconds") if fb.create_date else None,
@@ -673,6 +697,7 @@ def project_to_dict(p: WidgetProjectModel, include_secret: bool = False) -> Dict
         "rewardCallbackUrl": p.reward_callback_url,
         "ragflowChatId": p.ragflow_chat_id,
         "enabled": bool(p.enabled),
+        "captureLevel": getattr(p, "capture_level", None) or "user",
         "remark": p.remark,
         "createDate": p.create_date.isoformat(timespec="seconds") if p.create_date else None,
     }

@@ -65,7 +65,7 @@ def list_feedbacks(
 ) -> str:
     """分页读取用户反馈列表。筛选建议：修 bug 用 priority='P1' 或 hot=True，
     类型 problem_type: bug/experience/suggestion/question/other，
-    状态 status: pending/triaged/resolved/wontfix/spam。"""
+    状态 status: pending_fix(待修复)/fixing(修复中)/fixed(修复完)/accepted(验收完)/wontfix/spam。"""
     params = {"page": page, "page_size": page_size}
     if project_key:
         params["project_key"] = project_key
@@ -106,9 +106,10 @@ def get_stats(project_key: Optional[str] = None, days: int = 7) -> str:
 
 @mcp.tool()
 def update_feedback(feedback_id: str, status: Optional[str] = None, admin_note: Optional[str] = None) -> str:
-    """回写反馈状态与处理说明。status: pending/triaged/resolved/wontfix/spam。
-    修复并验证通过 → status='resolved'，admin_note 写清改了什么（自动加 [agent] 前缀留痕）。
-    定位不了或需要产品决策 → status='triaged'，note 说明原因。"""
+    """回写反馈状态与处理说明。status: pending_fix/fixing/fixed/accepted/wontfix/spam。
+    领走开始修 → status='fixing'；修复并自测通过 → status='fixed'，admin_note 写清改了什么（自动加 [agent] 前缀留痕）。
+    注意：'accepted'(验收完) 与人工验收由后台完成，AI 最多标到 'fixed'。
+    定位不了或需要产品决策 → status='pending_fix' 保持待修复，note 说明原因。"""
     body: dict = {}
     if status:
         body["status"] = status

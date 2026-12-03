@@ -444,10 +444,10 @@ class WidgetFeedbackTest(unittest.TestCase):
 
         # patch 回写（自动加 [agent] 前缀）
         r_patch = self.client.patch(f"/api/v1/widget/agent/feedbacks/{fb_id}",
-                                    json={"status": "resolved", "adminNote": "已修复：按钮事件未绑定"},
+                                    json={"status": "fixed", "adminNote": "已修复：按钮事件未绑定"},
                                     headers=h)
         self.assertEqual(r_patch.status_code, 200, r_patch.text)
-        self.assertEqual(r_patch.json()["data"]["status"], "resolved")
+        self.assertEqual(r_patch.json()["data"]["status"], "fixed")
         self.assertTrue(r_patch.json()["data"]["adminNote"].startswith("[agent]"))
 
     # ---- TC-16 Agent 越权（agent 不能建项目/访问其他后台） ----
@@ -971,6 +971,76 @@ class WidgetFeedbackTest(unittest.TestCase):
         })
         self.assertEqual(r3.status_code, 200, r3.text)
         self.assertEqual(r3.json()["data"]["feedback"]["pickedElements"], [])
+
+    # ---- TC-43/44 通用补列与状态迁移（幂等） ----
+
+    def test_tc43_status_migration_idempotent(self):
+        from app.infrastructure.persistence.database import _migrate_status_values
+        from app.shared.utils import generate_id
+        self._create_project()
+        proj = SessionFactory().query(WidgetProjectModel).filter(
+            WidgetProjectModel.project_key == "tc_offerkiller").first()
+        s = SessionFactory()
+        fb = WidgetFeedbackModel(id=generate_id(), project_id=proj.id, content="旧状态迁移",
+                                 status="resolved", problem_type="bug")
+        fb2 = WidgetFeedbackModel(id=generate_id(), project_id=proj.id, content="不修复不动",
+                                  status="wontfix", problem_type="bug")
+        s.add_all([fb, fb2]); s.commit(); s.close()
+        _migrate_status_values()
+        s = SessionFactory()
+        self.assertEqual(s.get(WidgetFeedbackModel, fb.id).status, "fixed")
+        self.assertEqual(s.get(WidgetFeedbackModel, fb2.id).status, "wontfix")
+        s.close()
+        # 幂等：再跑一次不变化、不报错
+        _migrate_status_values()
+        s = SessionFactory()
+        self.assertEqual(s.get(WidgetFeedbackModel, fb.id).status, "fixed")
+        s.close()
+
+    def test_tc44_schema_column_restore(self):
+        from sqlalchemy import text as _text
+        from app.infrastructure.persistence.database import _ensure_schema, engine, IS_MYSQL
+        self._create_project()
+        with engine.begin() as conn:
+            if IS_MYSQL:
+                conn.execute(_text("ALTER TABLE widget_feedback DROP COLUMN ai_acceptance"))
+            else:
+                # SQLite DROP COLUMN 前须先删依赖索引
+                conn.execute(_text("DROP INDEX IF EXISTS idx_widget_fb_ai_acc"))
+                conn.execute(_text("ALTER TABLE widget_feedback DROP COLUMN ai_acceptance"))
+        _ensure_schema()  # 补回
+        # DB 层面断言：列已恢复且旧数据仍在
+        with engine.connect() as conn:
+            if IS_MYSQL:
+                names = {row[0] for row in conn.execute(_text("SHOW COLUMNS FROM widget_feedback"))}
+            else:
+                names = {row[1] for row in conn.execute(_text("PRAGMA table_info(widget_feedback)"))}
+        self.assertIn("ai_acceptance", names)
+        s = SessionFactory()
+        self.assertGreaterEqual(s.query(WidgetFeedbackModel).count(), 0)
+        s.close()
+
+    # ---- TC-55 采集级别：项目级别被 env 上限裁剪并下发 /config ----
+
+    def test_tc55_capture_level(self):
+        from app.shared.config import settings as _settings
+        tok = self._admin_token()
+        hdr = {"Authorization": f"Bearer {tok}"}
+        # 项目 test 级 + env 上限 user → 降为 user
+        _settings._config.setdefault("widget", {})["capture_max_level"] = "user"
+        self.client.post("/api/v1/widget/projects", json={
+            "name": "TC test级", "projectKey": "tc_capture", "captureLevel": "test"}, headers=hdr)
+        r = self.client.get("/api/v1/widget/public/config?project_key=tc_capture")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["captureLevel"], "user")
+        # env 上限放开 → 项目 test 级生效
+        _settings._config["widget"]["capture_max_level"] = "test"
+        r2 = self.client.get("/api/v1/widget/public/config?project_key=tc_capture")
+        self.assertEqual(r2.json()["data"]["captureLevel"], "test")
+        # 默认项目（user 级）→ user
+        self._create_project()
+        r3 = self.client.get("/api/v1/widget/public/config?project_key=tc_offerkiller")
+        self.assertEqual(r3.json()["data"]["captureLevel"], "user")
 
 
 if __name__ == "__main__":

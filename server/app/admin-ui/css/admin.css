@@ -179,6 +179,8 @@ th.sortable.sort-desc::after { content: '↓'; color: var(--primary); }
 .badge-yellow { background: #FFFBEB; color: #D97706; }
 .badge-red { background: #FEF2F2; color: #DC2626; }
 .badge-blue { background: #EEF2FF; color: #4F46E5; }
+.badge-teal { background: #F0FDFA; color: #0D9488; }
+.badge-purple { background: #F5F3FF; color: #7C3AED; }
 .badge-gray { background: var(--gray-100); color: var(--gray-600); }
 
 /* ===== Pagination ===== */
@@ -526,10 +528,11 @@ textarea.form-input { min-height: 86px; resize: vertical; }
 /* ============================================================
    反馈插件 Widget（列表 + 轨迹查看器 + 高频榜 + 项目管理）
    ============================================================ */
-.wf-detail-card { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
-.wf-stats-card { width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
-.wf-projects-card { width: min(900px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
-.wf-project-form-card { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
+/* 修复：.modal-card 的 max-width:500px 会压掉下面只写 width 的尺寸，必须同步给 max-width */
+.wf-detail-card { width: min(1080px, calc(100vw - 32px)); max-width: min(1080px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
+.wf-stats-card { width: min(720px, calc(100vw - 32px)); max-width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
+.wf-projects-card { width: min(960px, calc(100vw - 32px)); max-width: min(960px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
+.wf-project-form-card { width: min(560px, calc(100vw - 32px)); max-width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 60px); }
 .wf-detail-card .modal-body, .wf-projects-card .modal-body, .wf-stats-card .modal-body,
 .wf-project-form-card .modal-body { overflow-y: auto; }
 
@@ -558,3 +561,16 @@ textarea.form-input { min-height: 86px; resize: vertical; }
 
 .wf-reward-item { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; flex-wrap: wrap; }
 .wf-actions .wf-note { width: 100%; resize: vertical; }
+
+/* ===== 表单项（此前 wf-project-form 用了 .form-item 却无定义）===== */
+.form-item { margin-bottom: 12px; }
+.form-item > label { display: block; font-size: 12px; color: #4e5969; margin-bottom: 4px; }
+.form-item .form-input { width: 100%; box-sizing: border-box; }
+
+/* ===== Toast（替代 alert）===== */
+#fwToastHost { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 400; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
+.fw-toast { background: #101828; color: #fff; font-size: 13px; padding: 9px 16px; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.22); animation: fwToastIn .2s ease-out; max-width: 70vw; }
+.fw-toast-success { background: #067647; }
+.fw-toast-error { background: #d92d20; }
+.fw-toast-out { opacity: 0; transition: opacity .3s; }
+@keyframes fwToastIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }

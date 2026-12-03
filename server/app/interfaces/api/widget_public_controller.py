@@ -14,6 +14,7 @@ from app.application.widget_feedback_service import (
     PROBLEM_TYPE_LABELS,
     _check_origin,
     _today_start,
+    effective_capture_level,
     get_balance,
     save_behavior_events,
     submit_feedback,
@@ -81,6 +82,7 @@ async def get_widget_config(
             "questionEnabled": bool(project.ragflow_chat_id),
             "behaviorEnabled": bool(settings.get("widget.behavior_enabled", False)),
             "screenshotEnabled": bool(settings.get("widget.screenshot_enabled", False)),
+            "captureLevel": effective_capture_level(project.capture_level),
         }
     }
 

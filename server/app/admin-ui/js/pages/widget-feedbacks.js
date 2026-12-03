@@ -1,7 +1,6 @@
 // Widget Feedbacks - 反馈插件管理页（列表 + 轨迹查看器 + 高频榜 + 项目管理）
-// 注意：api.js 的 import 版本参数必须与本壳 admin.js 完全一致（不同 query = 不同模块实例 = token 不同步 → 401 登录循环）
-// 注意：api.js 的 import 版本参数必须与本壳 admin.js 一致（不同 query = 不同模块实例 = token 不同步）
-import { api } from '../api.js?v=1';
+// 模块版本统一走 index.html 的 import map（#api/#ui/#page-*），本文件不再手写 ?v=
+import { api } from '#api';
 
 let currentPage = 1;
 const pageSize = 20;
@@ -16,11 +15,11 @@ const ROLE_BADGE = {
     tester: ['badge-green', '🧪 测试'],
 };
 const STATUS_LABELS = {
-    pending: '待处理', triaged: '处理中', resolved: '已解决', wontfix: '不处理', spam: '垃圾',
+    pending_fix: '待修复', fixing: '修复中', fixed: '修复完', accepted: '验收完', wontfix: '不修复', spam: '垃圾',
 };
 const STATUS_BADGE = {
-    pending: 'badge-yellow', triaged: 'badge-blue', resolved: 'badge-green',
-    wontfix: 'badge-gray', spam: 'badge-red',
+    pending_fix: 'badge-yellow', fixing: 'badge-blue', fixed: 'badge-teal',
+    accepted: 'badge-purple', wontfix: 'badge-gray', spam: 'badge-red',
 };
 
 export async function renderWidgetFeedbacks(container) {
@@ -30,10 +29,11 @@ export async function renderWidgetFeedbacks(container) {
             <select id="wfFilterProject" class="form-input"><option value="">全部项目</option></select>
             <select id="wfFilterStatus" class="form-input">
                 <option value="">全部状态</option>
-                <option value="pending">待处理</option>
-                <option value="triaged">处理中</option>
-                <option value="resolved">已解决</option>
-                <option value="wontfix">不处理</option>
+                <option value="pending_fix">待修复</option>
+                <option value="fixing">修复中</option>
+                <option value="fixed">修复完</option>
+                <option value="accepted">验收完</option>
+                <option value="wontfix">不修复</option>
                 <option value="spam">垃圾</option>
             </select>
             <select id="wfFilterType" class="form-input">
@@ -214,9 +214,10 @@ async function showDetailModal(id) {
         <div class="wf-actions">
             <textarea class="form-input wf-note" rows="2" placeholder="处理说明（回写留痕）">${escapeHtml(fb.adminNote || '')}</textarea>
             <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-                <button class="btn btn-secondary btn-sm wf-set" data-status="triaged">改为处理中</button>
-                <button class="btn btn-primary btn-sm wf-set" data-status="resolved">标记已解决</button>
-                <button class="btn btn-secondary btn-sm wf-set" data-status="wontfix">不处理</button>
+                <button class="btn btn-secondary btn-sm wf-set" data-status="fixing">开始修复</button>
+                <button class="btn btn-primary btn-sm wf-set" data-status="fixed">标记修复完</button>
+                <button class="btn btn-secondary btn-sm wf-set" data-status="accepted">验收完成</button>
+                <button class="btn btn-secondary btn-sm wf-set" data-status="wontfix">不修复</button>
                 <button class="btn btn-secondary btn-sm wf-set" data-status="spam">标记垃圾</button>
                 ${fb.priority !== 'P1' ? '<button class="btn btn-secondary btn-sm" id="wfP1">升至 P1</button>' : ''}
             </div>

@@ -1,6 +1,7 @@
-// Feedback Widget OSS 管理壳（登录 + 单页路由 + 反馈插件页）
-import { api } from './api.js?v=1';
-import { renderWidgetFeedbacks } from './pages/widget-feedbacks.js?v=1';
+// HappyFeedback 管理壳（登录 + 单页路由 + 反馈插件页）
+// 模块版本统一走 index.html 的 import map（#api/#ui/#page-*），本文件不再手写 ?v=
+import { api } from '#api';
+import { renderWidgetFeedbacks } from '#page-feedbacks';
 
 function getRoute() {
     const hash = window.location.hash || '#/feedbacks';

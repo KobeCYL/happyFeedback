@@ -5,3 +5,5 @@ data/
 *.db
 node_modules/
 .DS_Store
+widget_feedback;
+backups/

@@ -41,10 +41,21 @@ function renderElementCard(el, idx, total, hasScreenshot) {
             <div class="wf-elem-mark" style="left:${safePercentStyle(rect.x, '50%')};top:${safePercentStyle(rect.y, '50%')};width:${safePercentStyle(rect.w, '20%')};height:${safePercentStyle(rect.h, '10%')}"></div>
         </div>` : '';
     const marked = hasScreenshot && rect.w ? `<div class="fd-marked">📍 已在提交截图上红框标注（🎯${idx + 1}）</div>` : '';
+    const anc = Array.isArray(el.ancestors) && el.ancestors.length ? `
+        <div class="fd-elem-anc">
+            <span class="fd-elem-anc-t">结构位置：</span>
+            ${el.ancestors.slice().reverse().map(a =>
+                `<span class="fd-anc">&lt;${escapeHtml(a.tag)}${a.id ? '#' + escapeHtml(a.id) : ''}${a.cls ? '.' + escapeHtml(a.cls.split(' ').join('.')) : ''}&gt;</span>`).join('<span class="fd-anc-sep">›</span>')}
+            <span class="fd-anc-sep">›</span>
+            <span class="fd-anc fd-anc-target">&lt;${escapeHtml(el.tag || '')}${el.selector && el.selector.includes('#') ? '' : ''}&gt;</span>
+        </div>` : '';
+    const html = el.html ? `<pre class="fd-elem-html">${escapeHtml(el.html)}</pre>` : '';
     return `
     <div class="wf-element-card">
         <div class="wf-elem-desc"><b>&lt;${escapeHtml(el.tag || '元素')}&gt;</b> ${escapeHtml(el.text || '')}</div>
         <code class="wf-elem-selector">${escapeHtml(el.selector || '')}</code>
+        ${anc}
+        ${html}
         ${marked}
         ${inner}
     </div>`;

@@ -1514,6 +1514,48 @@ class WidgetFeedbackTest(unittest.TestCase):
         r_admin_ep = self.client.post("/api/v1/widget/projects", json={"name": "x"}, headers=h)
         self.assertIn(r_admin_ep.status_code, (401, 403))
 
+    # ---- TC-59 圈选元素 HTML 结构上下文：片段截断 / 祖先链白名单 / 超限丢弃 ----
+
+    def test_tc59_picked_html_context(self):
+        self._create_project()
+        ancestors = [{"tag": f"div{i}", "id": f"w{i}" * 40, "cls": f"c{i} c{i}-b", "onclick": "drop"}
+                     for i in range(8)]  # 8 层 → 截 6；id 超长截断；onclick 丢弃
+        payload = {
+            "projectKey": "tc_offerkiller", "problemType": "bug",
+            "content": "HTML 结构上下文验证", "fingerprint": "tc_fp_h59",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+            "pickedElements": [{
+                "tag": "button", "text": "提交", "selector": "form>button.submit",
+                "html": '<button class="submit primary" style="x">提交</button>' + "pad" * 200,
+                "ancestors": ancestors,
+                "rect": {"x": "10%", "y": "20%", "w": "8%", "h": "5%"},
+            }],
+        }
+        r = self.client.post("/api/v1/widget/public/feedback", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        pe = r.json()["data"]["feedback"]["pickedElements"][0]
+        self.assertEqual(len(pe["html"]), 400)                       # 片段截断到 400
+        self.assertEqual(len(pe["ancestors"]), 6)                    # 祖先链截 6 层
+        self.assertEqual(pe["ancestors"][0]["id"], ("w0" * 40)[:64])  # id 截断保留
+        self.assertNotIn("onclick", pe["ancestors"][0])              # 白名单外丢弃
+        self.assertEqual(pe["ancestors"][0]["cls"], "c0 c0-b")
+        # 非法 ancestors（非数组/元素非 dict）清洗为空不崩
+        r2 = self.client.post("/api/v1/widget/public/feedback", json=dict(
+            payload, content="畸形祖先链", fingerprint="tc_fp_h59b",
+            pickedElements=[{"tag": "a", "selector": "a", "ancestors": "not-a-list",
+                             "html": 123}]))
+        self.assertEqual(r2.status_code, 200, r2.text)
+        pe2 = r2.json()["data"]["feedback"]["pickedElements"][0]
+        self.assertNotIn("ancestors", pe2)
+        self.assertNotIn("html", pe2)
+        # agent detail 透传（AI 溯源消费）
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        det = self.client.get(f"/api/v1/widget/agent/feedbacks/{r.json()['data']['feedbackId']}", headers=h)
+        pe3 = det.json()["data"]["pickedElements"][0]
+        self.assertIn("html", pe3)
+        self.assertIn("ancestors", pe3)
+        self.assertEqual(pe3["ancestors"][-1]["tag"], "div5")
+
     # ---- TC-54 embed guide：各框架片段含正确 key/sdkUrl ----
 
     def test_tc54_embed_guide(self):

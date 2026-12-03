@@ -425,6 +425,34 @@
     return { target: desc.slice(0, 60), selector: cssPath(el) };
   }
 
+  // HTML 结构上下文：元素自身 outerHTML 片段 + 祖先链（AI 溯源定位用）
+  var VOID_TAGS = { img: 1, input: 1, br: 1, hr: 1, meta: 1, link: 1, area: 1, base: 1, col: 1, embed: 1, source: 1, track: 1, wbr: 1 };
+  function htmlSnippet(el) {
+    var VOID_TAGS = { img: 1, input: 1, br: 1, hr: 1, meta: 1, link: 1, area: 1, base: 1, col: 1, embed: 1, source: 1, track: 1, wbr: 1 };
+    var html = (el.outerHTML || '').replace(/\s+/g, ' ');
+    var tag = el.tagName.toLowerCase();
+    var openEnd = html.indexOf('>');
+    if (openEnd < 0) return html.slice(0, 300);
+    var open = html.slice(0, openEnd + 1);
+    if (open.endsWith('/>') || VOID_TAGS[tag]) return open.slice(0, 300);
+    return (open + '…</' + tag + '>').slice(0, 300);
+  }
+  function ancestorChain(el) {
+    var chain = [];
+    var node = el.parentElement;
+    var depth = 0;
+    while (node && node !== document.body && depth < 6) {
+      var cls = (node.className && typeof node.className === 'string')
+        ? node.className.trim().split(/\s+/).slice(0, 2).join(' ') : '';
+      var item = { tag: node.tagName.toLowerCase() };
+      if (node.id) item.id = node.id.slice(0, 64);
+      if (cls) item.cls = cls.slice(0, 128);
+      chain.push(item);
+      node = node.parentElement;
+      depth++;
+    }
+    return chain;
+  }
   function textOf(el) {
     try {
       return (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
@@ -1238,6 +1266,8 @@
       tag: el.tagName.toLowerCase(),
       text: textOf(el),
       selector: selector,
+      html: htmlSnippet(el),
+      ancestors: ancestorChain(el),
       rect: {
         x: pct(e.clientX, window.innerWidth),
         y: pct(e.clientY, window.innerHeight),

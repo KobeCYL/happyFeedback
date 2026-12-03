@@ -360,7 +360,8 @@ MAX_PICKED_ELEMENTS = 5  # 单条反馈最多圈选元素数（SDK 同步限制�
 
 
 def _sanitize_picked_element(el: Any) -> Optional[Dict[str, Any]]:
-    """圈选元素信息清洗：字符串截断；rect 只放行百分比格式（复用坐标白名单，防 CSS/HTML 注入）。"""
+    """圈选元素信息清洗：字符串截断；rect 只放行百分比格式（复用坐标白名单，防 CSS/HTML 注入）。
+    html/ancestors 为结构上下文（AI 溯源用）：html 截断为纯文本片段不执行；ancestors 逐层白名单。"""
     if not isinstance(el, dict):
         return None
     out: Dict[str, Any] = {}
@@ -368,6 +369,24 @@ def _sanitize_picked_element(el: Any) -> Optional[Dict[str, Any]]:
         val = el.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()[:_PICKED_TEXT_LIMITS[key]]
+    html_val = el.get("html")
+    if isinstance(html_val, str) and html_val.strip():
+        out["html"] = html_val.strip()[:400]
+    anc = el.get("ancestors")
+    if isinstance(anc, list):
+        clean_anc: List[Dict[str, str]] = []
+        for a in anc[:6]:
+            if not isinstance(a, dict):
+                continue
+            item: Dict[str, str] = {}
+            for k, lim in (("tag", 16), ("id", 64), ("cls", 128)):
+                v = a.get(k)
+                if isinstance(v, str) and v.strip():
+                    item[k] = v.strip()[:lim]
+            if item.get("tag"):
+                clean_anc.append(item)
+        if clean_anc:
+            out["ancestors"] = clean_anc
     rect = el.get("rect")
     if isinstance(rect, dict):
         clean_rect = {k: rect[k] for k in ("x", "y", "w", "h") if _valid_percent(rect.get(k))}

@@ -26,7 +26,10 @@ pending_fix(待修复) → fixing(修复中) → fixed(修复完) → accepted(�
 3. **领走**：`update_feedback(id, status='fixing', admin_note='领走：开始定位')`——防止与别人重复修。
 4. **逐条读证据**：`get_feedback(feedback_id)` 必读：
    - `trajectory.events`：click.target/selector → 用户点了哪；api.status+respSnippet → 哪个接口挂了；js_error/console_error → 前端异常
-   - `pickedElements[]`：用户亲手圈选的元素（tag/文案/selector/位置）——这是最强的定位锚点
+   - `pickedElements[]`：用户亲手圈选的元素——**最强定位锚点**：
+     - `selector`：CSS 路径（源码里搜 class/id 即可定位）
+     - `html`：元素自身的 HTML 片段（属性/结构一目了然）
+     - `ancestors[]`：从根到父的层级链（tag#id.cls）——直接告诉你在哪个结构位置
    - `behaviorEvents`：用户进站以来的完整操作历史（背景上下文）
    - 结合 pageUrl 到目标项目源码定位代码。
 5. **修复**：在目标项目源码中修复；改完必须跑该项目的测试/构建验证。跑不了验证的（纯 UI 主观问题）不要标 verified=true。

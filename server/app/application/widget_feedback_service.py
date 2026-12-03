@@ -239,6 +239,11 @@ def _compute_priority(problem_type: str, page_url: str, project_id: str, session
     return base, hot
 
 
+# SQLite（非 MySQL）积分账本进程内互斥：GET_LOCK 不可用时的串行化兜底（单 worker 部署）
+import threading as _threading
+_SQLITE_POINTS_LOCK = _threading.Lock()
+
+
 def _award_points(
     session: Session,
     project: WidgetProjectModel,
@@ -259,8 +264,13 @@ def _award_points(
         return 0
 
     from app.infrastructure.persistence.database import engine, acquire_user_lock, release_user_lock
+    import threading as _threading
 
     lock_key = f"widget_points_{project.id}_{feedback.host_user_id}"
+    if not engine.url.drivername.startswith("mysql"):
+        # SQLite 无 GET_LOCK：进程内互斥兜底（部署为单 worker；防并发提交读到相同余额导致错账）
+        if not _SQLITE_POINTS_LOCK.acquire(timeout=10):
+            raise WidgetError(503, "系统繁忙，请稍后重试")
     with engine.connect() as conn:
         if not acquire_user_lock(conn, lock_key, 10):
             raise WidgetError(503, "系统繁忙，请稍后重试")
@@ -298,6 +308,8 @@ def _award_points(
         finally:
             # 与 GET_LOCK 同一条连接上释放（GET_LOCK 为连接级锁，commit 后仍持有）
             release_user_lock(conn, lock_key)
+            if not engine.url.drivername.startswith("mysql"):
+                _SQLITE_POINTS_LOCK.release()
 
 
 def create_reward_event(
@@ -609,8 +621,16 @@ def list_feedbacks(
     ai_acceptance: Optional[str] = None,
     dev_acceptance: Optional[str] = None,
     qa_acceptance: Optional[str] = None,
+    project_ids_in: Optional[List[str]] = None,
+    host_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     query = session.query(WidgetFeedbackModel)
+    if host_user_id:
+        query = query.filter(WidgetFeedbackModel.host_user_id == host_user_id.strip()[:128])
+    if project_ids_in is not None:
+        if not project_ids_in:
+            return {"total": 0, "list": []}  # 范围为空列表 = 无任何可见项目
+        query = query.filter(WidgetFeedbackModel.project_id.in_(project_ids_in))
     if project_key:
         p = session.query(WidgetProjectModel).filter(WidgetProjectModel.project_key == project_key).first()
         if not p:

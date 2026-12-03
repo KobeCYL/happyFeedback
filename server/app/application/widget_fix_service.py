@@ -114,3 +114,69 @@ def set_acceptance(
         fb.accepted_at = None
     session.commit()
     return fb
+
+
+def get_dashboard(session: Session, project_key: Optional[str] = None, days: int = 30) -> Dict[str, Any]:
+    """项目看板：状态漏斗 / 角色×类型矩阵 / 三关验收进度 / Top 反馈者 / 按日趋势。"""
+    from datetime import timedelta
+
+    from sqlalchemy import func as _func
+
+    from app.application.widget_feedback_service import PROBLEM_TYPES, FEEDBACK_STATUSES
+    from app.infrastructure.persistence.models import WidgetProjectModel
+
+    if not (1 <= days <= 365):
+        raise WidgetError(422, "days 需在 1~365")
+    since = datetime.now() - timedelta(days=days)
+    q = session.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.create_date >= since)
+    project_id = None
+    if project_key:
+        p = session.query(WidgetProjectModel).filter(
+            WidgetProjectModel.project_key == project_key.strip()).first()
+        if not p:
+            raise WidgetError(404, "Unknown project key")
+        project_id = p.id
+        q = q.filter(WidgetFeedbackModel.project_id == project_id)
+    rows = q.all()
+
+    by_status: Dict[str, int] = {s: 0 for s in FEEDBACK_STATUSES}
+    by_role_type: Dict[str, Dict[str, int]] = {
+        role: {t: 0 for t in PROBLEM_TYPES} for role in ("user", "pm", "tester")}
+    by_day: Dict[str, int] = {}
+    reporter_counter: Dict[str, Dict[str, Any]] = {}
+
+    for fb in rows:
+        by_status[fb.status] = by_status.get(fb.status, 0) + 1
+        role = fb.reporter_role or "user"
+        ptype = fb.problem_type or "other"
+        if role in by_role_type and ptype in by_role_type[role]:
+            by_role_type[role][ptype] += 1
+        day = fb.create_date.strftime("%Y-%m-%d") if fb.create_date else "unknown"
+        by_day[day] = by_day.get(day, 0) + 1
+        key = fb.host_user_id or fb.fingerprint or fb.contact or f"anon:{fb.id[:8]}"
+        entry = reporter_counter.setdefault(key, {"key": key, "roles": set(), "count": 0})
+        entry["count"] += 1
+        if role:
+            entry["roles"].add(role)
+    top_reporters = sorted(
+        ({"key": v["key"], "roles": sorted(v["roles"]), "count": v["count"]}
+         for v in reporter_counter.values()),
+        key=lambda x: -x["count"])[:10]
+    daily = [{"date": d, "count": c} for d, c in sorted(by_day.items()) if d != "unknown"]
+
+    gates = {}
+    for gate in ("ai", "dev", "qa"):
+        col = getattr(WidgetFeedbackModel, f"{gate}_acceptance")
+        sub = q.with_entities(col, _func.count(col)).group_by(col).all()
+        gates[gate] = {str(k or "pending"): int(v) for k, v in sub}
+
+    return {
+        "days": days,
+        "projectKey": project_key,
+        "total": len(rows),
+        "byStatus": by_status,
+        "byRoleType": by_role_type,
+        "acceptance": gates,
+        "topReporters": top_reporters,
+        "daily": daily,
+    }

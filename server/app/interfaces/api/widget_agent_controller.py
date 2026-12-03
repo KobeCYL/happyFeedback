@@ -229,3 +229,19 @@ async def agent_export(
         for r in result["list"]
     ]
     return PlainTextResponse("\n".join(lines), media_type="application/x-ndjson")
+
+
+@router.get("/dashboard")
+async def agent_dashboard(
+    project_key: Optional[str] = Query(None, alias="project_key"),
+    days: int = Query(30, ge=1, le=365),
+    _=Depends(require_agent_key),
+    session: Session = Depends(get_session),
+):
+    """看板数据（AI 盘子用）：状态漏斗/角色×类型/三关验收进度/Top 反馈者/按日趋势"""
+    from app.application.widget_fix_service import get_dashboard
+
+    try:
+        return {"data": get_dashboard(session, project_key=project_key, days=days)}
+    except WidgetError as e:
+        raise _http(e)

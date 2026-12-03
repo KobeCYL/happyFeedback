@@ -123,6 +123,17 @@ def get_stats(project_key: Optional[str] = None, days: int = 7) -> str:
 
 
 @mcp.tool()
+def get_dashboard(project_key: Optional[str] = None, days: int = 30) -> str:
+    """看板：状态漏斗(byStatus)/角色×类型矩阵(byRoleType)/三关验收进度(acceptance)/
+    Top 反馈者(topReporters)/按日趋势(daily)。定盘子比 get_stats 更全，汇报用。"""
+    params = {"days": days}
+    if project_key:
+        params["project_key"] = project_key
+    data = _call("GET", "/api/v1/widget/agent/dashboard", params=params)["data"]
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
 def submit_fix_report(
     feedback_id: str,
     current_story: str,

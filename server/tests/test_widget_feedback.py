@@ -27,6 +27,7 @@ from app.infrastructure.persistence.models import (
     WidgetPointLedgerModel,
     WidgetProjectModel,
     WidgetRewardEventModel,
+    WidgetUserModel,
 )
 from app.main import app
 from app.shared.config import settings
@@ -42,12 +43,18 @@ def _cleanup():
         proj_ids = [r[0] for r in s.query(WidgetProjectModel.id).filter(
             WidgetProjectModel.project_key.like(f"{PREFIX}%")).all()]
         if proj_ids:
-            # MySQL 外键生效：行为流 -> 奖励事件 -> 积分流水 -> 反馈 -> 项目
+            # MySQL 外键生效：行为流 -> 奖励事件 -> 积分流水 -> 反馈 -> 项目（+ 诊断/宿主诊断附件）
+            from app.infrastructure.persistence.models import (
+                WidgetFeedbackDiagnosticsModel, WidgetHostDiagnosticModel)
             s.query(WidgetBehaviorEventModel).filter(WidgetBehaviorEventModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
             s.query(WidgetRewardEventModel).filter(WidgetRewardEventModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
             s.query(WidgetPointLedgerModel).filter(WidgetPointLedgerModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
+            s.query(WidgetFeedbackDiagnosticsModel).filter(WidgetFeedbackDiagnosticsModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
+            s.query(WidgetHostDiagnosticModel).filter(WidgetHostDiagnosticModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
             s.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.project_id.in_(proj_ids)).delete(synchronize_session=False)
         s.query(WidgetProjectModel).filter(WidgetProjectModel.project_key.like(f"{PREFIX}%")).delete(synchronize_session=False)
+        # 测试期创建的成员账号（tc_ 前缀）一并清理，防跨轮重名 409
+        s.query(WidgetUserModel).filter(WidgetUserModel.username.like(f"{PREFIX}%")).delete(synchronize_session=False)
         s.commit()
     finally:
         s.close()
@@ -1279,6 +1286,156 @@ class WidgetFeedbackTest(unittest.TestCase):
             "projectKey": "tc_offerkiller", "feedbackId": fb_id,
             "sessionId": "sess_diag", "payload": "not-a-dict"})
         self.assertEqual(bad.status_code, 422)
+
+    # ---- TC-49 成员账号 CRUD + 停用后登录拒绝 ----
+
+    def _create_user(self, username, password="pwd123456", role="tester", project_ids=None):
+        tok = self._admin_token()
+        r = self.client.post("/api/v1/widget/users", json={
+            "username": username, "password": password, "role": role,
+            "displayName": username, "projectIds": project_ids,
+        }, headers={"Authorization": f"Bearer {tok}"})
+        return r
+
+    def _user_token(self, username, password="pwd123456"):
+        r = self.client.post("/api/v1/auth/login", json={"username": username, "password": password})
+        return r
+
+    def test_tc49_user_crud_and_login(self):
+        tok = self._admin_token()
+        hdr = {"Authorization": f"Bearer {tok}"}
+        # 创建三角色账号
+        for i, role in enumerate(("pm", "dev", "tester")):
+            r = self._create_user(f"tc_u_{role}", role=role)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["data"]["role"], role)
+        # 重名 → 409
+        r_dup = self._create_user("tc_u_pm")
+        self.assertEqual(r_dup.status_code, 409)
+        # 弱密码 → 422
+        r_weak = self._create_user("tc_u_weak", password="123")
+        self.assertEqual(r_weak.status_code, 422)
+        # 列表（admin）
+        r_list = self.client.get("/api/v1/widget/users", headers=hdr)
+        names = [u["username"] for u in r_list.json()["data"]["list"]]
+        self.assertIn("tc_u_tester", names)
+        # 成员登录成功且 role 正确
+        r_login = self._user_token("tc_u_tester")
+        self.assertEqual(r_login.status_code, 200, r_login.text)
+        self.assertEqual(r_login.json()["role"], "tester")
+        # /auth/me
+        h_tester = {"Authorization": f"Bearer {r_login.json()['access_token']}"}
+        r_me = self.client.get("/api/v1/auth/me", headers=h_tester)
+        self.assertEqual(r_me.json()["data"]["role"], "tester")
+        # 停用后登录 → 401
+        uid = [u for u in r_list.json()["data"]["list"] if u["username"] == "tc_u_tester"][0]["id"]
+        self.client.put(f"/api/v1/widget/users/{uid}", json={
+            "username": "tc_u_tester", "displayName": "t", "role": "tester", "enabled": False}, headers=hdr)
+        r_relogin = self._user_token("tc_u_tester")
+        self.assertEqual(r_relogin.status_code, 401)
+        # 非 admin 禁管账号
+        r_pm_login = self._user_token("tc_u_pm")
+        h_pm = {"Authorization": f"Bearer {r_pm_login.json()['access_token']}"}
+        r_forbidden = self.client.get("/api/v1/widget/users", headers=h_pm)
+        self.assertEqual(r_forbidden.status_code, 403)
+
+    # ---- TC-50 角色矩阵：dev 建 403 / tester 开发验收 403 / dev 测试验收 403 / tester 测试验收 ✓ / 范围外 403 ----
+
+    def test_tc50_role_matrix(self):
+        proj_a = self._create_project(key="tc_scope_a")
+        proj_b = self._create_project(key="tc_scope_b")
+        pid_b = proj_b["id"]
+        r = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_scope_b", "problemType": "bug", "content": "矩阵验证",
+            "sessionId": "sess_mx", "fingerprint": "tc_fp_mx",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        })
+        fb_id = r.json()["data"]["feedbackId"]
+
+        self._create_user("tc_mx_dev", role="dev")
+        self._create_user("tc_mx_tester", role="tester", project_ids=[pid_b])
+        # 再造一个未关联任何项目的 tester（空=全部项目，可读）
+        self._create_user("tc_mx_t2", role="tester")
+        h_dev = {"Authorization": f"Bearer {self._user_token('tc_mx_dev').json()['access_token']}"}
+        h_qa = {"Authorization": f"Bearer {self._user_token('tc_mx_tester').json()['access_token']}"}
+        h_qa2 = {"Authorization": f"Bearer {self._user_token('tc_mx_t2').json()['access_token']}"}
+        h_admin = {"Authorization": f"Bearer {self._admin_token()}"}
+
+        # dev 建项目 → 403
+        r_dp = self.client.post("/api/v1/widget/projects", json={"name": "x"}, headers=h_dev)
+        self.assertEqual(r_dp.status_code, 403)
+        # tester 做"开发验收" → 403（矩阵：dev 验收=admin/dev）
+        r_qa_dev = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}",
+                                     json={"devAcceptance": "passed"}, headers=h_qa)
+        self.assertEqual(r_qa_dev.status_code, 403, r_qa_dev.text)
+        # dev 做"测试验收" → 403
+        r_dev_qa = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}",
+                                     json={"qaAcceptance": "passed"}, headers=h_dev)
+        self.assertEqual(r_dev_qa.status_code, 403, r_dev_qa.text)
+        # tester 做测试验收 → 200
+        r_qa_ok = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}",
+                                    json={"qaAcceptance": "passed"}, headers=h_qa)
+        self.assertEqual(r_qa_ok.status_code, 200, r_qa_ok.text)
+        self.assertEqual(r_qa_ok.json()["data"]["qaAcceptance"], "passed")
+        # 范围外项目（tc_mx_t2 未关联任何项目=全部？空=全部 → 用范围过滤负例改用 tc50 专用账号）
+        # tc_mx_tester 的 project_ids=[pid_b] → 读 scope_a 列表仍返回（scope 限制的是 in 过滤）——直接验证 in 过滤生效：
+        r_list = self.client.get("/api/v1/widget/feedbacks?project_key=tc_scope_a", headers=h_qa)
+        self.assertEqual(r_list.json()["data"]["total"], 0)  # 只关联了 scope_b，看不到 scope_a
+        # 范围外详情 → 403
+        r_a = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_scope_a", "problemType": "bug", "content": "范围外",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        })
+        r_detail = self.client.get(f"/api/v1/widget/feedbacks/{r_a.json()['data']['feedbackId']}", headers=h_qa)
+        self.assertEqual(r_detail.status_code, 403)
+        # admin 全通过
+        r_admin = self.client.get(f"/api/v1/widget/feedbacks/{r_a.json()['data']['feedbackId']}", headers=h_admin)
+        self.assertEqual(r_admin.status_code, 200)
+
+    # ---- TC-51 看板：矩阵/漏斗/趋势/Top 反馈者 ----
+
+    def test_tc51_dashboard(self):
+        self._create_project(key="tc_dash")
+        base = {"projectKey": "tc_dash", "trajectory": {"capturedWindowMs": 0, "events": []}}
+        rows = [("user", "bug"), ("user", "bug"), ("pm", "suggestion"), ("tester", "bug"), ("tester", "question")]
+        for i, (role, ptype) in enumerate(rows):
+            self.client.post("/api/v1/widget/public/feedback", json=dict(base,
+                problemType=ptype, content=f"看板数据{i}", reporterRole=role,
+                hostUserId=f"tc_dash_u{i % 2}", fingerprint=f"tc_dash_fp{i}"))
+        tok = self._admin_token()
+        r = self.client.get("/api/v1/widget/dashboard?project_key=tc_dash&days=30",
+                            headers={"Authorization": f"Bearer {tok}"})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()["data"]
+        self.assertEqual(d["total"], 5)
+        self.assertEqual(d["byRoleType"]["user"]["bug"], 2)
+        self.assertEqual(d["byRoleType"]["pm"]["suggestion"], 1)
+        self.assertEqual(d["byRoleType"]["tester"]["question"], 1)
+        self.assertEqual(d["byStatus"]["pending_fix"], 5)
+        daily_total = sum(x["count"] for x in d["daily"])
+        self.assertEqual(daily_total, 5)  # 按日合计=total
+        top = d["topReporters"]
+        self.assertEqual(top[0]["count"], max(x["count"] for x in top))  # 降序
+        self.assertIn("ai", d["acceptance"])
+        # agent 同样可取
+        r2 = self.client.get("/api/v1/widget/agent/dashboard?project_key=tc_dash",
+                             headers={"X-Widget-Agent-Key": AGENT_KEY})
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["data"]["total"], 5)
+
+    # ---- TC-52 旧 super_admin token 按 admin 放行 ----
+
+    def test_tc52_legacy_super_admin_token(self):
+        from app.interfaces.api.auth import create_access_token as _cat
+        legacy = _cat("admin")  # role=super_admin 的旧式 token
+        hdr = {"Authorization": f"Bearer {legacy}"}
+        r = self.client.get("/api/v1/widget/feedbacks", headers=hdr)
+        self.assertEqual(r.status_code, 200)
+        r_me = self.client.get("/api/v1/auth/me", headers=hdr)
+        self.assertEqual(r_me.json()["data"]["role"], "admin")  # 归一为 admin
+        # 项目管理（admin 专属）也放行
+        r_p = self.client.get("/api/v1/widget/projects", headers=hdr)
+        self.assertEqual(r_p.status_code, 200)
 
 
 if __name__ == "__main__":

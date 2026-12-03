@@ -29,8 +29,25 @@ router = APIRouter(prefix="/widget", tags=["反馈插件-管理"])
 
 
 def _require_super_admin(current_user: dict) -> None:
-    if current_user.get("role") != "super_admin":
-        raise HTTPException(status_code=403, detail="仅平台管理员可访问反馈插件数据")
+    if current_user.get("role") not in ("admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="仅管理员可执行此操作")
+
+
+def _require_roles(current_user: dict, *roles: str) -> None:
+    """角色矩阵检查；super_admin（旧 token）视同 admin。"""
+    if current_user.get("role") not in ("super_admin",) and current_user.get("role") not in roles:
+        raise HTTPException(status_code=403, detail=f"需要角色 {'/'.join(roles)}")
+
+
+def _scope_ids(current_user: dict) -> list:
+    """当前用户可见的项目 id 范围；空=全部。"""
+    return current_user.get("project_ids") or []
+
+
+def _require_in_scope(current_user: dict, project_id: str) -> None:
+    ids = _scope_ids(current_user)
+    if ids and project_id not in ids:
+        raise HTTPException(status_code=403, detail="该项目不在你的关联范围内")
 
 
 def _http(e: WidgetError) -> HTTPException:
@@ -173,16 +190,19 @@ async def list_widget_feedbacks(
     priority: Optional[str] = Query(None),
     hot: Optional[int] = Query(None),
     keyword: Optional[str] = Query(None),
+    host_user_id: Optional[str] = Query(None, alias="host_user_id"),
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
-    _require_super_admin(current_user)
+    _require_roles(current_user, "admin", "pm", "dev", "tester")
+    scope = _scope_ids(current_user)
     try:
         result = list_feedbacks(
             session, page, page_size,
             project_key=project_key, status=status, problem_type=problem_type,
             reporter_role=reporter_role,
-            priority=priority, hot=hot, keyword=keyword,
+            priority=priority, hot=hot, keyword=keyword, host_user_id=host_user_id,
+            project_ids_in=scope or None,
         )
     except WidgetError as e:
         raise _http(e)
@@ -211,10 +231,11 @@ async def get_widget_feedback(
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
-    _require_super_admin(current_user)
+    _require_roles(current_user, "admin", "pm", "dev", "tester")
     fb = session.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.id == feedback_id).first()
     if not fb:
         raise HTTPException(status_code=404, detail="Feedback not found")
+    _require_in_scope(current_user, fb.project_id)
     events = session.query(WidgetRewardEventModel).filter(
         WidgetRewardEventModel.feedback_id == feedback_id
     ).all()
@@ -288,13 +309,26 @@ async def patch_widget_feedback(
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
-    _require_super_admin(current_user)
+    _require_roles(current_user, "admin", "pm", "dev", "tester")
+    fb = session.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.id == feedback_id).first()
+    if not fb:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    _require_in_scope(current_user, fb.project_id)
+    # 字段级角色矩阵：状态/备注 admin/pm/dev；优先级 admin/pm；dev 验收 admin/dev；qa 验收 admin/tester
+    if (body.status or body.adminNote):
+        _require_roles(current_user, "admin", "pm", "dev")
+    if body.priority:
+        _require_roles(current_user, "admin", "pm")
+    if body.devAcceptance:
+        _require_roles(current_user, "admin", "dev")
+    if body.qaAcceptance:
+        _require_roles(current_user, "admin", "tester")
     try:
         fb = update_feedback(
             session, feedback_id,
             status=body.status, priority=body.priority, admin_note=body.adminNote,
         )
-        # 三关验收（管理员可代设任意关；P3 起按角色硬约束）
+        # 三关验收（按上方矩阵放行）
         from app.application.widget_fix_service import set_acceptance
         for gate, val in (("ai", body.aiAcceptance), ("dev", body.devAcceptance), ("qa", body.qaAcceptance)):
             if val:
@@ -333,10 +367,34 @@ async def get_widget_stats(
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
-    _require_super_admin(current_user)
+    _require_roles(current_user, "admin", "pm", "dev", "tester")
     from app.application.widget_feedback_service import get_stats as _stats
 
     try:
         return {"data": _stats(session, project_key=project_key, days=days)}
+    except WidgetError as e:
+        raise _http(e)
+
+
+@router.get("/dashboard")
+async def get_widget_dashboard(
+    project_key: Optional[str] = Query(None, alias="project_key"),
+    days: int = Query(30, ge=1, le=365),
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    """项目看板：状态漏斗/角色×类型矩阵/三关验收进度/Top 反馈者/按日趋势（全员可看，范围过滤）"""
+    _require_roles(current_user, "admin", "pm", "dev", "tester")
+    if project_key:
+        from app.infrastructure.persistence.models import WidgetProjectModel
+        p = session.query(WidgetProjectModel).filter(
+            WidgetProjectModel.project_key == project_key.strip()).first()
+        if not p:
+            raise HTTPException(status_code=404, detail="Unknown project key")
+        _require_in_scope(current_user, p.id)
+    from app.application.widget_fix_service import get_dashboard
+
+    try:
+        return {"data": get_dashboard(session, project_key=project_key, days=days)}
     except WidgetError as e:
         raise _http(e)

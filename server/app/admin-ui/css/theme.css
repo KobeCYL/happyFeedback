@@ -371,3 +371,29 @@ tbody tr:last-child td { border-bottom: none !important; }
 .fd-st-k { flex: none; min-width: 120px; max-width: 200px; color: #4e5969; font-size: 11px; word-break: break-all; }
 .fd-st-kv span { word-break: break-all; color: #1f2329; }
 .fd-replay-stage iframe { border-radius: 6px; }
+
+/* ---------------- 看板与用户管理（P3） ---------------- */
+.fd-kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 16px; }
+@media (max-width: 900px) { .fd-kpi-grid { grid-template-columns: repeat(3, 1fr); } }
+.fd-sec { background: #fff; border: 1px solid var(--line, #e5e6eb); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.fd-sec-two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 900px) { .fd-sec-two { grid-template-columns: 1fr; } }
+.fd-mx { width: 100%; border-collapse: collapse; }
+.fd-mx th, .fd-mx td { padding: 8px 10px; text-align: center; font-size: 13px; border-bottom: 1px solid #f2f3f5; }
+.fd-mx th { color: #4e5969; font-weight: 600; }
+.fd-mx-role { text-align: left; font-weight: 600; }
+.fd-mx-sum { font-weight: 700; color: #1f2329; }
+.fd-mx-cell { border: none; background: #f7f8fa; border-radius: 8px; min-width: 44px; padding: 5px 10px; font-size: 13px; cursor: pointer; color: #4e5969; }
+.fd-mx-cell.has { background: #eef4ff; color: #3b4bcc; font-weight: 700; cursor: pointer; }
+.fd-mx-cell:disabled { cursor: default; color: #c9cdde; }
+.fd-gate-prog { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+.fd-prog-track { flex: 1; height: 8px; border-radius: 4px; background: #f2f3f5; overflow: hidden; }
+.fd-prog-fill { height: 100%; background: var(--brand-grad, linear-gradient(90deg,#5b6cff,#8b5cf6)); border-radius: 4px; }
+.fd-prog-num { flex: none; font-size: 12px; color: #4e5969; min-width: 190px; }
+.fd-rep-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; border-bottom: 1px dashed #f2f3f5; }
+.fd-rep-rank { width: 20px; text-align: center; font-weight: 700; color: #86909c; }
+.fd-rep-roles { font-size: 12px; color: #4e5969; }
+.fd-rep-btn { margin-left: auto; }
+.fd-trend { display: flex; gap: 6px; align-items: flex-end; flex-wrap: wrap; min-height: 70px; }
+.fd-list { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fd-list th, .fd-list td { padding: 7px 10px; text-align: left; border-bottom: 1px solid #f2f3f5; }

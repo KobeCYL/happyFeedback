@@ -433,14 +433,26 @@ async function startReplay(pane, fb) {
         });
         speedSel.addEventListener('change', () => { try { replayer.setSpeed(Number(speedSel.value)); } catch (e) {} });
         replayer.on('finish', () => { playBtn.textContent = '▶ 播放'; });
-        setInterval(() => {
-            if (pane.isConnected && pane.__replayer && pane.offsetParent) {
-                try {
-                    const t = replayer.getCurrentDelay ? replayer.getCurrentDelay() : 0;
-                    timeEl.textContent = (t / 1000).toFixed(1) + 's';
-                } catch (e) { /* ignore */ }
+        // 进度时间：rrweb 2.x 无稳定 getCurrent* API → 用 事件首尾时间戳 + 本地时钟推算
+        let wallStart = 0, wallOffset = 0, playingNow = false;
+        const tick = setInterval(() => {
+            if (!pane.isConnected) { clearInterval(tick); return; }
+            if (playingNow && wallStart) {
+                wallOffset += (performance.now() - wallStart) * Number(speedSel.value || 1);
+                wallStart = performance.now();
+                const total = Math.max(1, lastMs - firstMs);
+                timeEl.textContent = (Math.min(wallOffset, total) / 1000).toFixed(1) + 's';
             }
-        }, 500);
+        }, 400);
+        playBtn.addEventListener('click', () => {
+            if (playBtn.textContent.includes('播放')) {
+                wallStart = performance.now();
+                playingNow = true;
+            } else {
+                playingNow = false;
+            }
+        });
+        seek.addEventListener('change', () => { wallOffset = 0; wallStart = playingNow ? performance.now() : 0; });
     } catch (e) {
         status.textContent = '回放不可用：' + (e.message || '加载失败');
     }

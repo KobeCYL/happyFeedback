@@ -1287,6 +1287,52 @@ class WidgetFeedbackTest(unittest.TestCase):
             "sessionId": "sess_diag", "payload": "not-a-dict"})
         self.assertEqual(bad.status_code, 422)
 
+    # ---- TC-58 宿主后端诊断：secret 鉴权 / 批量截断 / trace 时间线关联 ----
+
+    def test_tc58_host_diagnostics(self):
+        self._create_project()
+        # 自建数据链：反馈 → 诊断（带 traceId）→ 宿主日志（同 trace）→ detail 关联
+        fb_id = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_offerkiller", "problemType": "bug", "content": "宿主诊断验证",
+            "sessionId": "sess_host", "fingerprint": "tc_fp_host",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        }).json()["data"]["feedbackId"]
+        self.client.post("/api/v1/widget/public/attachment/diagnostics", json={
+            "projectKey": "tc_offerkiller", "feedbackId": fb_id,
+            "sessionId": "sess_host", "fingerprint": "tc_fp_host", "traceId": "trace-e2e-1",
+            "payload": {"net": [{"method": "GET", "url": "/api/x", "status": 200, "durationMs": 5}]}})
+        secret = self._get_project_secret("tc_offerkiller")
+        hdr = {"X-Widget-Project-Secret": secret}
+        # 错误 secret → 401
+        r_bad = self.client.post("/api/v1/widget/public/host-diagnostics", json={
+            "projectKey": "tc_offerkiller", "traceId": "sess_diag-xyz",
+            "rows": [{"kind": "log", "message": "should fail"}]},
+            headers={"X-Widget-Project-Secret": "whsec_wrong"})
+        self.assertEqual(r_bad.status_code, 401)
+        # 正确 secret：一次批量（含 2000 截断边界 + 非法 kind 过滤）
+        rows = ([{"kind": "log", "level": "ERROR", "source": "order-svc",
+                  "message": f"订单{ i } 提交失败: password=abc", "ts": "2026-12-03T10:00:00"}
+                 for i in range(1500)]
+                + [{"kind": "cache", "data": {"hit_rate": 0.72}, "ts": "2026-12-03T10:00:01"}]
+                + [{"kind": "invalid-kind", "message": "drop me"}] * 600)
+        r = self.client.post("/api/v1/widget/public/host-diagnostics", json={
+            "projectKey": "tc_offerkiller", "traceId": "trace-e2e-1", "rows": rows}, headers=hdr)
+        self.assertEqual(r.status_code, 200, r.text)
+        saved = r.json()["data"]["saved"]
+        self.assertLessEqual(saved, 2000)
+        self.assertGreater(saved, 1500)  # log 行 + cache 行入库，invalid-kind 全丢弃
+        # 带诊断的反馈（tc57 建的 sess_diag-xyz trace）detail 能按 trace 拉到后端日志
+        tok = self._admin_token()
+        det = self.client.get(f"/api/v1/widget/feedbacks/{fb_id}",
+                              headers={"Authorization": f"Bearer {tok}"}).json()["data"]
+        host_rows = det.get("hostDiagnostics") or []
+        self.assertTrue(any("password=***" in (h.get("message") or "") for h in host_rows),
+                        "日志应脱敏 password 并出现在后端 Tab")
+        self.assertTrue(any(h.get("kind") == "cache" for h in host_rows))
+        # 时间窗排序（升序）
+        ts_list = [h["ts"] for h in host_rows if h.get("ts")]
+        self.assertEqual(ts_list, sorted(ts_list))
+
     # ---- TC-49 成员账号 CRUD + 停用后登录拒绝 ----
 
     def _create_user(self, username, password="pwd123456", role="tester", project_ids=None):

@@ -265,10 +265,16 @@ def get_diagnostics(session: Session, feedback_id: str) -> Optional[Dict[str, An
 
 def get_host_diagnostics(session: Session, project_id: str, trace_id: str,
                          limit: int = 200) -> List[Dict[str, Any]]:
-    rows = session.query(WidgetHostDiagnosticModel).filter(
+    # cache 行量少且关键（保底全带）；日志行取最新尾部；合并按时间升序返回
+    base = session.query(WidgetHostDiagnosticModel).filter(
         WidgetHostDiagnosticModel.project_id == project_id,
         WidgetHostDiagnosticModel.trace_id == trace_id,
-    ).order_by(WidgetHostDiagnosticModel.ts.asc()).limit(max(1, min(limit, 500))).all()
+    )
+    cache_rows = base.filter(WidgetHostDiagnosticModel.kind == "cache").order_by(
+        WidgetHostDiagnosticModel.ts.asc()).limit(50).all()
+    log_rows = base.filter(WidgetHostDiagnosticModel.kind == "log").order_by(
+        WidgetHostDiagnosticModel.ts.desc()).limit(max(1, min(limit, 500) - 50)).all()
+    rows = sorted(cache_rows + log_rows, key=lambda r: (r.ts or datetime.min))
     return [
         {
             "kind": r.kind,

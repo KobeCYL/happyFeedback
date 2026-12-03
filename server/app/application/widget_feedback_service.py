@@ -201,15 +201,21 @@ _SENSITIVE_KEY_PATTERN = (
     r'(?i)("(?:password|passwd|pwd|token|secret|authorization|api[_-]?key|access[_-]?token)'
     r'"(?:\s*:\s*)")[^"]*(")'
 )
+# 日志/URL 常见 key=value 形态（password=abc、token: abc、Bearer xxx）
+_SENSITIVE_KV_PATTERN = (
+    r'(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?token|authorization)'
+    r'(\s*[=:]\s*)[\w.\-+/=_]{3,}'
+)
 
 
 def redact_text(text: str) -> str:
-    """脱敏：敏感键值对打码（用于响应体片段兜底）"""
+    """脱敏：JSON 风格与 key=value / Bearer 形态的敏感键值一律打码（响应体片段与宿主日志共用）"""
     import re
 
     if not text:
         return text
-    return re.sub(_SENSITIVE_KEY_PATTERN, r'\1***\2', text)
+    text = re.sub(_SENSITIVE_KEY_PATTERN, r'\1***\2', text)
+    return re.sub(_SENSITIVE_KV_PATTERN, r'\1\2***', text)
 
 
 def _today_start() -> datetime:

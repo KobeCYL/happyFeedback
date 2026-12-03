@@ -65,7 +65,7 @@ curl -H "X-Widget-Agent-Key: wak_YOUR_AGENT_KEY" 'http://localhost:8700/api/v1/w
 ```bash
 cd server && python -m pytest tests/test_widget_feedback.py -q   # 30 passed 即绿
 ```
-新增功能必须补测试（模式：类内 self.client.post 打 API + 断言响应/DB）。当前 45 passed 为绿色基线。
+新增功能必须补测试（模式：类内 self.client.post 打 API + 断言响应/DB）。当前 46 passed 为绿色基线。
 
 ## 常见改造攻略
 

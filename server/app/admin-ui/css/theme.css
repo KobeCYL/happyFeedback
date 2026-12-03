@@ -397,3 +397,4 @@ tbody tr:last-child td { border-bottom: none !important; }
 .fd-trend { display: flex; gap: 6px; align-items: flex-end; flex-wrap: wrap; min-height: 70px; }
 .fd-list { width: 100%; border-collapse: collapse; font-size: 13px; }
 .fd-list th, .fd-list td { padding: 7px 10px; text-align: left; border-bottom: 1px solid #f2f3f5; }
+.fd-marked { font-size: 11px; color: #d92d20; background: #fef3f2; border-radius: 6px; padding: 3px 8px; margin-top: 6px; display: inline-block; }

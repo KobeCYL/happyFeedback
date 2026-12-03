@@ -409,7 +409,7 @@ def _validate_screenshot(dataurl: Any) -> Optional[str]:
         return None
     if not dataurl.startswith("data:image/jpeg;base64,") and not dataurl.startswith("data:image/png;base64,"):
         return None
-    max_bytes = int(settings.get(_SCREENSHOT_MAX_BYTES_KEY, 500_000) or 500_000)
+    max_bytes = int(settings.get(_SCREENSHOT_MAX_BYTES_KEY, 800_000) or 800_000)
     if len(dataurl) > max_bytes:
         return None
     return dataurl[:max_bytes]

@@ -33,16 +33,19 @@ function pickedList(fb) {
 function safePercentStyle(v, fallback) {
     return typeof v === 'string' && /^\d{1,3}(\.\d{1,2})?%$/.test(v) ? v : fallback;
 }
-function renderElementCard(el, idx, total) {
+function renderElementCard(el, idx, total, hasScreenshot) {
     const rect = el.rect || {};
-    const inner = rect.w && rect.h ? `
+    // 有截图时红框已画在真实截图上（SDK 提交时标注），抽象位置图仅作无截图回落
+    const inner = rect.w && rect.h && !hasScreenshot ? `
         <div class="wf-elem-box">
             <div class="wf-elem-mark" style="left:${safePercentStyle(rect.x, '50%')};top:${safePercentStyle(rect.y, '50%')};width:${safePercentStyle(rect.w, '20%')};height:${safePercentStyle(rect.h, '10%')}"></div>
         </div>` : '';
+    const marked = hasScreenshot && rect.w ? `<div class="fd-marked">📍 已在提交截图上红框标注（🎯${idx + 1}）</div>` : '';
     return `
     <div class="wf-element-card">
         <div class="wf-elem-desc"><b>&lt;${escapeHtml(el.tag || '元素')}&gt;</b> ${escapeHtml(el.text || '')}</div>
         <code class="wf-elem-selector">${escapeHtml(el.selector || '')}</code>
+        ${marked}
         ${inner}
     </div>`;
 }
@@ -104,7 +107,7 @@ export async function showDetailModal(id, onSaved) {
             </div>
             <div class="wf-content">${escapeHtml(fb.content)}</div>
             ${pickedList(fb).length ? `<div class="wf-section-title">🎯 圈选元素（${pickedList(fb).length} 个）</div>` : ''}
-            ${pickedList(fb).map((el, i) => renderElementCard(el, i, pickedList(fb).length)).join('')}
+            ${pickedList(fb).map((el, i) => renderElementCard(el, i, pickedList(fb).length, fb.hasScreenshot)).join('')}
             ${fb.answerText ? `<div class="wf-answer"><b>RAGFlow 回答：</b>${escapeHtml(fb.answerText)}</div>` : ''}
             <div class="fd-gates"><span class="fd-gates-t">验收三关</span>${gates}</div>
             ${reportHtml}

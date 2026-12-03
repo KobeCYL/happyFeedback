@@ -720,12 +720,14 @@
     state.traceId = (state.sessionId || 'sess') + '-' + Date.now().toString(36);
     loadScriptOnce(cfg.apiBase + '/widget-sdk/feedback-recorder.js').then(function () {
       if (window.__fbRecorder && window.__fbRecorder.start) window.__fbRecorder.start();
+      showCaptureButton();
     });
     try {  // 页面角标：让被录制的测试同学知情（data-fw-ignore → 不入镜不上报）
       var badge = document.createElement('div');
       badge.setAttribute('data-fw-ignore', '1');
       badge.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:2147483599;background:#101828;color:#7dd3fc;' +
         'font-size:11px;padding:3px 8px;border-radius:6px;opacity:.85;pointer-events:none;';
+      badge.id = 'fwCaptureBadge';
       badge.textContent = '🧪 测试采集运行中（录制 / 接口诊断，仅用于排查）';
       document.body.appendChild(badge);
     } catch (e) { /* ignore */ }
@@ -734,6 +736,36 @@
         els.note.textContent += ' 本站点为测试级采集：操作录制与接口诊断将随反馈一并提供给处理人。';
       }
     } catch (e) { /* ignore */ }
+  }
+
+  function updateBadgeText() {
+    try {
+      var badge = document.getElementById('fwCaptureBadge');
+      if (!badge) return;
+      badge.textContent = window.__fbRecorder && window.__fbRecorder.manualActive()
+        ? '🔴 手动监测中（100% 全程录制，直到点「结束监测」）'
+        : '🧪 测试采集运行中（录制 / 接口诊断，仅用于排查）';
+      badge.style.color = window.__fbRecorder && window.__fbRecorder.manualActive() ? '#ff8a8a' : '#7dd3fc';
+    } catch (e) { /* ignore */ }
+  }
+
+  function showCaptureButton() {
+    try {
+      if (!els || !els.capBtn) return;
+      els.capBtn.style.display = 'inline-block';
+    } catch (e) { /* ignore */ }
+  }
+
+  function toggleManualCapture() {
+    if (!window.__fbRecorder) return null;
+    if (window.__fbRecorder.manualActive()) {
+      window.__fbRecorder.stopManual();
+      updateBadgeText();
+      return { recording: false };
+    }
+    var ok = window.__fbRecorder.startManual();
+    updateBadgeText();
+    return { recording: ok };
   }
 
   function gzipText(text) {
@@ -803,16 +835,77 @@
     if (!want) return Promise.resolve(null);
     return loadScriptOnce(cfg.apiBase + '/widget-sdk/vendor/html2canvas-pro.min.js').then(function (h2c) {
       if (!h2c) return null;
-      return h2c(document.body, {
-        backgroundColor: '#ffffff',
+      var markers = insertPickMarkers();  // 圈选元素画进截图（红框+🎯序号，文档坐标）
+      var render = function (opts) {
+        return h2c(document.body, Object.assign({
+          backgroundColor: '#ffffff',
+          logging: false,
+          useCORS: true,
+        }, opts)).then(function (canvas) {
+          return canvas.toDataURL('image/jpeg', 0.5);
+        });
+      };
+      // 降级链：整页(scale自适应) → 整页缩放0.6 → 仅视口
+      var fullOpts = { scale: Math.min(1, 1280 / Math.max(1, window.innerWidth)) };
+      var smallerOpts = { scale: Math.min(0.6, 1280 / Math.max(1, window.innerWidth)) };
+      var viewportOpts = {
         scale: Math.min(1, 1280 / Math.max(1, window.innerWidth)),
-        logging: false,
-        useCORS: true,
-      }).then(function (canvas) {
-        var data = canvas.toDataURL('image/jpeg', 0.5);
-        return data.length <= 500000 ? data : null;  // 超限放弃（服务端同限）
-      }).catch(function () { return null; });
+        height: window.innerHeight,
+        windowHeight: window.innerHeight,
+      };
+      var cap = 800000;  // 与服务端 widget.screenshot_max_bytes 默认一致
+      return render(fullOpts)
+        .then(function (data) { return data.length <= cap ? data : render(smallerOpts); })
+        .then(function (data) { return data.length <= cap ? data : render(viewportOpts); })
+        .then(function (data) { return data.length <= cap ? data : null; })
+        .catch(function () { return null; })
+        .then(function (data) { removePickMarkers(markers); return data; });
     });
+  }
+
+  // ---- 🎯 把圈选元素画成红框+序号（html2canvas 同坐标系 100% 精准）----
+  function insertPickMarkers() {
+    if (!state.pickedElements.length) return [];
+    var markers = [];
+    var pageX = window.scrollX || 0, pageY = window.scrollY || 0;
+    for (var i = 0; i < state.pickedElements.length; i++) {
+      var p = state.pickedElements[i];
+      var left, top, width, height;
+      var el = null;
+      try { el = document.querySelector(p.selector); } catch (e) { /* ignore */ }
+      if (el) {
+        var r = el.getBoundingClientRect();
+        left = r.left + pageX; top = r.top + pageY;
+        width = r.width; height = r.height;
+      } else {
+        // 元素不在当前 DOM（如已路由切换）：用圈选时记录的视口百分比近似还原
+        left = parseFloat(p.rect && p.rect.x) / 100 * window.innerWidth + pageX;
+        top = parseFloat(p.rect && p.rect.y) / 100 * window.innerHeight + pageY;
+        width = parseFloat(p.rect && p.rect.w) / 100 * window.innerWidth;
+        height = parseFloat(p.rect && p.rect.h) / 100 * window.innerHeight;
+      }
+      if (!(width > 2 && height > 2)) continue;
+      var box = document.createElement('div');
+      box.setAttribute('data-fw-ignore', '1');
+      box.style.cssText = 'position:absolute;pointer-events:none;z-index:2147482598;' +
+        'border:3px solid #d92d20;border-radius:4px;box-sizing:border-box;' +
+        'left:' + Math.round(left) + 'px;top:' + Math.round(top) + 'px;' +
+        'width:' + Math.round(width) + 'px;height:' + Math.round(height) + 'px;';
+      var tag = document.createElement('div');
+      tag.style.cssText = 'position:absolute;top:-22px;left:-2px;background:#d92d20;color:#fff;' +
+        'font:bold 14px/22px sans-serif;padding:0 8px;border-radius:4px;white-space:nowrap;box-sizing:border-box;height:22px;';
+      tag.textContent = '🎯' + (i + 1) + ' ' + (p.tag || '');
+      box.appendChild(tag);
+      document.body.appendChild(box);
+      markers.push(box);
+    }
+    return markers;
+  }
+
+  function removePickMarkers(markers) {
+    for (var i = 0; i < markers.length; i++) {
+      try { markers[i].parentNode && markers[i].parentNode.removeChild(markers[i]); } catch (e) { /* ignore */ }
+    }
   }
 
   // ================== UI（Shadow DOM） ==================
@@ -862,6 +955,9 @@
       '.fw-label-row{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#4e5969;margin:10px 0 6px;}' +
       '.fw-pick-btn{border:none;background:none;color:' + cfg.accent + ';cursor:pointer;font-size:12px;padding:0;font-weight:600;}' +
       '.fw-pick-btn:hover{text-decoration:underline;}' +
+      '.fw-cap-btn{border:1px solid ' + cfg.accent + ';background:none;color:' + cfg.accent + ';border-radius:12px;cursor:pointer;font-size:11px;padding:2px 8px;font-weight:600;}' +
+      '.fw-cap-btn.recording{background:#d92d20;border-color:#d92d20;color:#fff;animation:fwBlink 1.2s infinite;}' +
+      '@keyframes fwBlink{50%{opacity:.7}}' +
       '.fw-picked{display:flex;flex-direction:column;gap:6px;margin-bottom:6px;}' +
       '.fw-picked-item{display:flex;align-items:center;gap:6px;background:#eef4ff;border:1px dashed ' + cfg.accent + ';border-radius:8px;padding:6px 10px;font-size:12px;color:#1f2329;}' +
       '.fw-picked-item .fw-picked-x{border:none;background:none;cursor:pointer;color:#86909c;font-size:15px;line-height:1;padding:0 2px;}' +
@@ -912,7 +1008,9 @@
       '  <div class="fw-label">问题类型</div>' +
       '  <div class="fw-types"></div>' +
       '  <div class="fw-label-row"><span>问题描述 <span style="color:#f53f3f">*</span></span>' +
-      '    <button class="fw-pick-btn" title="在页面上选中出问题的元素">🎯 圈选元素</button></div>' +
+      '    <span style="display:flex;gap:8px;align-items:center">' +
+      '    <button class="fw-cap-btn" style="display:none" title="开始 100% 全程监测（手动模式：点开始后到点结束之间的操作全部保留）">⏺ 开始监测</button>' +
+      '    <button class="fw-pick-btn" title="在页面上选中出问题的元素">🎯 圈选元素</button></span></div>' +
       '  <div class="fw-picked" style="display:none"></div>' +
       '  <textarea class="fw-textarea" placeholder="描述你遇到的问题或建议…"></textarea>' +
       '  <div class="fw-label">联系方式（选填）</div>' +
@@ -940,6 +1038,7 @@
       roles: panel.querySelector('.fw-roles'),
       types: panel.querySelector('.fw-types'),
       pickBtn: panel.querySelector('.fw-pick-btn'),
+      capBtn: panel.querySelector('.fw-cap-btn'),
       picked: panel.querySelector('.fw-picked'),
       textarea: panel.querySelector('.fw-textarea'),
       contact: panel.querySelector('.fw-contact'),
@@ -991,6 +1090,16 @@
     els.again.addEventListener('click', showForm);
     els.submit.addEventListener('click', submit);
     els.pickBtn.addEventListener('click', function () { startPickMode(); });
+    els.capBtn.addEventListener('click', function () {
+      var res = toggleManualCapture();
+      if (res && window.__fbRecorder) {
+        var manual = window.__fbRecorder.manualActive();
+        els.capBtn.classList.toggle('recording', manual);
+        els.capBtn.textContent = manual ? '⏹ 结束监测' : '⏺ 开始监测';
+        els.capBtn.title = manual ? '结束监测：固化本次时段（100% 覆盖），提交时优先携带'
+                                  : '开始 100% 全程监测（手动模式）';
+      }
+    });
 
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') close();
@@ -1343,6 +1452,24 @@
       _userProviderFn = typeof fn === 'function' ? fn : null;
     },
     pickElement: startPickMode,   // 进入连续圈选模式：点多个元素锚定，Esc/✓ 完成
+    startCapture: function () {   // 手动开始 100% 全程监测（测试级专属；面板按钮同效）
+      if (!window.__fbHeavy) { console.warn('[FeedbackWidget] startCapture 仅测试级采集可用'); return false; }
+      var r = toggleManualCapture();
+      if (els && els.capBtn && window.__fbRecorder) {
+        els.capBtn.classList.add('recording');
+        els.capBtn.textContent = '⏹ 结束监测';
+      }
+      return r && r.recording;
+    },
+    stopCapture: function () {    // 手动结束监测：固化时段，提交时优先携带
+      if (!window.__fbRecorder) return false;
+      var r = toggleManualCapture();
+      if (els && els.capBtn) {
+        els.capBtn.classList.remove('recording');
+        els.capBtn.textContent = '⏺ 开始监测';
+      }
+      return r && !r.recording;
+    },
     getPickedElements: function () { return state.pickedElements.slice(); },
     setRole: function (role) {
       var ok = REPORTER_ROLES.some(function (r) { return r.value === role; });

@@ -30,6 +30,9 @@
   var consoleLog = [];
   var startedAt = 0;
   var recording = false;
+  var manualMode = false;      // 手动监测：不淘汰，100% 覆盖所选时段
+  var frozenSegments = null;   // stopManual 后固化的完整段（提交优先用）
+  var frozenMeta = null;
 
   function redact(text) {
     if (!text) return text;
@@ -87,12 +90,39 @@
     }
     seg.events.push(ev);
     segBytes += segBytesOf({ events: [ev] });
+    if (manualMode) return;  // 手动监测：全量保留，100% 覆盖
     // 环形淘汰：段数或总字节超限 → 丢最旧段
     while (segments.length > MAX_SEGMENTS || (segBytes > MAX_BYTES && segments.length > 1)) {
       var dropped = segments.shift();
       segBytes -= segBytesOf(dropped);
     }
   }
+
+  // ---- 手动监测（开始/结束）：100% 覆盖所选时段，结束时固化 ----
+  function startManual() {
+    if (!recording) return false;
+    manualMode = true;
+    frozenSegments = null;
+    frozenMeta = null;
+    segments = [];
+    segBytes = 0;
+    try { if (window.rrweb && window.rrweb.takeFullSnapshot) window.rrweb.takeFullSnapshot(); } catch (e) { /* ignore */ }
+    return true;
+  }
+
+  function stopManual() {
+    if (!manualMode) return false;
+    manualMode = false;
+    if (segments.length) {
+      frozenSegments = segments.map(function (s) { return { startMs: s.startMs, events: s.events.slice() }; });
+      frozenMeta = { startMs: segments[0].startMs, durationMs: Date.now() - segments[0].startMs };
+    }
+    segments = [];
+    segBytes = 0;
+    return true;
+  }
+
+  function manualActive() { return manualMode; }
 
   // ---------- 🌐 网络诊断（widget fetch/XHR 包装回调） ----------
   function onApi(entry) {
@@ -161,13 +191,17 @@
     var finish = null;
     try { finish = window.__fbRecStop || null; } catch (e) { /* ignore */ }
     return snapshotIdbNames().then(function (idbNames) {
+      // 手动监测固化的段优先（100% 覆盖所选时段）；否则用滚动环形缓冲
+      var useSegments = frozenSegments || segments;
+      var duration = frozenMeta ? frozenMeta.durationMs : (Date.now() - startedAt);
       var recordingPayload = null;
-      if (segments.length) {
+      if (useSegments.length) {
         recordingPayload = {
           version: 1,
-          startedAt: startedAt,
-          durationMs: Date.now() - startedAt,
-          segments: segments.map(function (s) { return { startMs: s.startMs, events: s.events }; }),
+          startedAt: (frozenMeta && frozenMeta.startMs) || startedAt,
+          manual: !!frozenSegments,
+          durationMs: duration,
+          segments: useSegments.map(function (s) { return { startMs: s.startMs, events: s.events }; }),
         };
       }
       return {
@@ -187,5 +221,6 @@
     });
   }
 
-  window.__fbRecorder = { start: start, onApi: onApi, onConsole: onConsole, collect: collect };
+  window.__fbRecorder = { start: start, onApi: onApi, onConsole: onConsole, collect: collect,
+                          startManual: startManual, stopManual: stopManual, manualActive: manualActive };
 })();

@@ -413,6 +413,23 @@ async function startReplay(pane, fb) {
             mousemoveWait: 30,
         });
         pane.__replayer = replayer;
+        // 画面自适应：rrweb iframe 按宿主页面原始尺寸渲染（可能 1400+px 宽），
+        // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。
+        const fitReplay = () => {
+            try {
+                const ifr = stage.querySelector('iframe');
+                if (!ifr) return;
+                const sw = stage.clientWidth || 600;
+                const iw = ifr.offsetWidth || fb.viewport?.w || 1280;
+                const ih = ifr.offsetHeight || fb.viewport?.h || 800;
+                if (!iw || !ih) return;
+                const scale = Math.min(1, sw / iw);
+                ifr.style.transform = 'scale(' + scale + ')';
+                ifr.style.transformOrigin = 'top left';
+                stage.style.height = Math.round(ih * scale) + 10 + 'px';
+            } catch (e) { /* ignore */ }
+        };
+        fitReplay();
         const playBtn = pane.querySelector('.fd-rp-play');
         const seek = pane.querySelector('.fd-rp-seek');
         const timeEl = pane.querySelector('.fd-rp-time');

@@ -54,8 +54,13 @@ def _call(method: str, path: str, params: Optional[dict] = None, body: Optional[
 @mcp.tool()
 def list_feedbacks(
     project_key: Optional[str] = None,
+    project_id: Optional[str] = None,
     status: Optional[str] = None,
     problem_type: Optional[str] = None,
+    reporter_role: Optional[str] = None,
+    ai_acceptance: Optional[str] = None,
+    dev_acceptance: Optional[str] = None,
+    qa_acceptance: Optional[str] = None,
     priority: Optional[str] = None,
     hot: Optional[bool] = None,
     keyword: Optional[str] = None,
@@ -65,14 +70,27 @@ def list_feedbacks(
 ) -> str:
     """分页读取用户反馈列表。筛选建议：修 bug 用 priority='P1' 或 hot=True，
     类型 problem_type: bug/experience/suggestion/question/other，
-    状态 status: pending_fix(待修复)/fixing(修复中)/fixed(修复完)/accepted(验收完)/wontfix/spam。"""
+    反馈者角色 reporter_role: user/pm/tester，
+    状态 status: pending_fix(待修复)/fixing(修复中)/fixed(修复完)/accepted(验收完)/wontfix/spam，
+    验收关 ai/dev/qa_acceptance: pending/passed/failed。
+    返回行含 projectKey/projectId，可判断归属项目。"""
     params = {"page": page, "page_size": page_size}
     if project_key:
         params["project_key"] = project_key
+    if project_id:
+        params["project_id"] = project_id
     if status:
         params["status"] = status
     if problem_type:
         params["problem_type"] = problem_type
+    if reporter_role:
+        params["reporter_role"] = reporter_role
+    if ai_acceptance:
+        params["ai_acceptance"] = ai_acceptance
+    if dev_acceptance:
+        params["dev_acceptance"] = dev_acceptance
+    if qa_acceptance:
+        params["qa_acceptance"] = qa_acceptance
     if priority:
         params["priority"] = priority
     if hot is not None:
@@ -105,9 +123,38 @@ def get_stats(project_key: Optional[str] = None, days: int = 7) -> str:
 
 
 @mcp.tool()
+def submit_fix_report(
+    feedback_id: str,
+    current_story: str,
+    root_cause: str,
+    expected_stories: list,
+    solution: str,
+    verified: bool = True,
+) -> str:
+    """提交修复报告（闭环核心）：修完目标项目代码并自测后调用。
+    - current_story: 现状——用户故事口吻描述现在坏成什么样（"作为用户我…但…"）
+    - root_cause: 本质原因——代码级根因（文件/函数/逻辑）
+    - expected_stories: 未来期望——用户故事版本，1~5 条（剧本要求写满 5 条）
+    - solution: 解决方案——改了什么文件什么逻辑、怎么验证的
+    - verified: AI 自验结果（跑过测试/构建=True）
+    提交后 verified=True 自动置 ai_acceptance=passed 且状态→修复完(fixed)，
+    之后等人工开发验收+测试验收全过才自动"验收完"。"""
+    body = {
+        "currentStory": current_story,
+        "rootCause": root_cause,
+        "expectedStories": expected_stories,
+        "solution": solution,
+        "verified": verified,
+    }
+    data = _call("POST", f"/api/v1/widget/agent/feedbacks/{feedback_id}/fix-report", body=body)["data"]
+    return json.dumps({"id": data["id"], "status": data["status"], "aiAcceptance": data["aiAcceptance"],
+                       "fixReport": data["fixReport"]}, ensure_ascii=False)
+
+
+@mcp.tool()
 def update_feedback(feedback_id: str, status: Optional[str] = None, admin_note: Optional[str] = None) -> str:
     """回写反馈状态与处理说明。status: pending_fix/fixing/fixed/accepted/wontfix/spam。
-    领走开始修 → status='fixing'；修复并自测通过 → status='fixed'，admin_note 写清改了什么（自动加 [agent] 前缀留痕）。
+    领走开始修 → status='fixing'；修复并自测通过建议改用 submit_fix_report（会自动置 fixed+AI验收）。
     注意：'accepted'(验收完) 与人工验收由后台完成，AI 最多标到 'fixed'。
     定位不了或需要产品决策 → status='pending_fix' 保持待修复，note 说明原因。"""
     body: dict = {}

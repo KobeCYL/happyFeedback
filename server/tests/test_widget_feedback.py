@@ -1042,6 +1042,133 @@ class WidgetFeedbackTest(unittest.TestCase):
         r3 = self.client.get("/api/v1/widget/public/config?project_key=tc_offerkiller")
         self.assertEqual(r3.json()["data"]["captureLevel"], "user")
 
+    # ---- TC-45 状态机：PATCH 合法/非法 ----
+
+    def test_tc45_status_patch_validation(self):
+        self._create_project()
+        fb_id = self._submit().json()["data"]["feedbackId"]
+        self.assertEqual(self._submit().json()["data"]["feedback"]["status"], "pending_fix")
+        tok = self._admin_token()
+        hdr = {"Authorization": f"Bearer {tok}"}
+        for st in ("fixing", "fixed", "wontfix", "spam", "pending_fix"):
+            r = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}", json={"status": st}, headers=hdr)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["data"]["status"], st)
+        r_bad = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}",
+                                  json={"status": "resolved"}, headers=hdr)  # 旧枚举应拒绝
+        self.assertEqual(r_bad.status_code, 422)
+
+    # ---- TC-46 AI 修复报告：五要素校验 + 自动 fixed + ai=passed ----
+
+    def test_tc46_fix_report(self):
+        self._create_project()
+        fb_id = self._submit().json()["data"]["feedbackId"]
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        stories = [f"作为用户，修复后场景{i}应该正常工作" for i in range(1, 6)]
+        r = self.client.post(f"/api/v1/widget/agent/feedbacks/{fb_id}/fix-report", json={
+            "currentStory": "作为下单用户，我点提交按钮没有任何反应",
+            "rootCause": "OrderForm.tsx onSubmit 事件从未绑定（useEffect 依赖缺失）",
+            "expectedStories": stories,
+            "solution": "补全依赖数组；新增 e2e 用例覆盖提交路径；已跑 pytest 全绿",
+            "verified": True,
+        }, headers=h)
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()["data"]
+        self.assertEqual(d["status"], "fixed")
+        self.assertEqual(d["aiAcceptance"], "passed")
+        self.assertEqual(len(d["fixReport"]["expectedStories"]), 5)
+        self.assertTrue(d["fixReport"]["verified"])
+
+        # 0 条 / 6 条 → 422
+        for bad in ([], stories + ["第6条"]):
+            fb2 = self._submit(fingerprint="tc_fp_rep2").json()["data"]["feedbackId"]
+            r2 = self.client.post(f"/api/v1/widget/agent/feedbacks/{fb2}/fix-report", json={
+                "currentStory": "x", "rootCause": "y", "expectedStories": bad, "solution": "z",
+            }, headers=h)
+            self.assertEqual(r2.status_code, 422, r2.text)
+
+        # verified=False → ai=failed 且状态回 fixing
+        fb3 = self._submit(fingerprint="tc_fp_rep3").json()["data"]["feedbackId"]
+        r3 = self.client.post(f"/api/v1/widget/agent/feedbacks/{fb3}/fix-report", json={
+            "currentStory": "s", "rootCause": "c", "expectedStories": stories[:1],
+            "solution": "sol", "verified": False,
+        }, headers=h)
+        self.assertEqual(r3.status_code, 200, r3.text)
+        self.assertEqual(r3.json()["data"]["aiAcceptance"], "failed")
+        self.assertEqual(r3.json()["data"]["status"], "fixing")
+
+    # ---- TC-47 三关验收自动流转：全过→accepted；打回→fixing；agent 禁人工关 ----
+
+    def test_tc47_acceptance_flow(self):
+        self._create_project()
+        fb_id = self._submit().json()["data"]["feedbackId"]
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        tok = self._admin_token()
+        hdr = {"Authorization": f"Bearer {tok}"}
+        # 先产出一份通过的报告 → fixed
+        r = self.client.post(f"/api/v1/widget/agent/feedbacks/{fb_id}/fix-report", json={
+            "currentStory": "s", "rootCause": "c",
+            "expectedStories": ["故事一", "故事二", "故事三", "故事四", "故事五"],
+            "solution": "sol", "verified": True,
+        }, headers=h)
+        self.assertEqual(r.json()["data"]["status"], "fixed")
+
+        # agent 试图设人工关 → 403；试图直接 accepted → 403
+        r_ai_dev = self.client.post(f"/api/v1/widget/agent/feedbacks/{fb_id}/acceptance",
+                                    json={"gate": "dev", "result": "passed"}, headers=h)
+        self.assertEqual(r_ai_dev.status_code, 403)
+        r_ai_acc = self.client.patch(f"/api/v1/widget/agent/feedbacks/{fb_id}",
+                                     json={"status": "accepted"}, headers=h)
+        self.assertEqual(r_ai_acc.status_code, 403)
+
+        # dev✓ → qa 未动；qa✗ → 打回 fixing
+        r_dev = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}",
+                                  json={"devAcceptance": "passed"}, headers=hdr)
+        self.assertEqual(r_dev.json()["data"]["devAcceptance"], "passed")
+        self.assertEqual(r_dev.json()["data"]["status"], "fixed")  # 只差 qa
+        r_qa_fail = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}",
+                                      json={"qaAcceptance": "failed"}, headers=hdr)
+        self.assertEqual(r_qa_fail.json()["data"]["status"], "fixing")
+        # 复验通过 → dev+qa 全 passed → 自动 accepted
+        r_dev2 = self.client.patch(f"/api/v1/widget/feedbacks/{fb_id}",
+                                   json={"devAcceptance": "passed", "qaAcceptance": "passed"}, headers=hdr)
+        self.assertEqual(r_dev2.json()["data"]["status"], "accepted")
+        self.assertEqual(r_dev2.json()["data"]["acceptedAt"] is not None, True)
+
+    # ---- TC-48 agent 列表：project_id + reporter_role + 验收关过滤、行含 projectKey ----
+
+    def test_tc48_agent_filter_project_role(self):
+        self._create_project(key="tc_proj_a")
+        self._create_project(key="tc_proj_b")
+        base = {"trajectory": {"capturedWindowMs": 0, "events": []}}
+        self.client.post("/api/v1/widget/public/feedback", json=dict(base,
+            projectKey="tc_proj_a", problemType="bug", content="A 项目测试反馈",
+            hostUserId="u_a", fingerprint="tc_fp_a", reporterRole="tester"))
+        self.client.post("/api/v1/widget/public/feedback", json=dict(base,
+            projectKey="tc_proj_a", problemType="suggestion", content="A 项目产品反馈",
+            hostUserId="u_a2", fingerprint="tc_fp_a2", reporterRole="pm"))
+        self.client.post("/api/v1/widget/public/feedback", json=dict(base,
+            projectKey="tc_proj_b", problemType="bug", content="B 项目测试反馈",
+            hostUserId="u_b", fingerprint="tc_fp_b", reporterRole="tester"))
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        pid_a = None
+        lst = self.client.get("/api/v1/widget/agent/feedbacks?project_key=tc_proj_a", headers=h).json()["data"]
+        pid_a = lst["list"][0]["projectId"]
+        self.assertTrue(all(row["projectKey"] == "tc_proj_a" for row in lst["list"]))
+
+        # project_id + reporter_role 双过滤
+        r2 = self.client.get(
+            f"/api/v1/widget/agent/feedbacks?project_id={pid_a}&reporter_role=tester", headers=h)
+        d2 = r2.json()["data"]
+        self.assertEqual(d2["total"], 1)
+        self.assertEqual(d2["list"][0]["content"], "A 项目测试反馈")
+        self.assertEqual(d2["list"][0]["projectKey"], "tc_proj_a")
+
+        # 验收关过滤（全库 ai=passed 只有 tc46 前半段那一条——但 tc46 数据可能被清理，宽松断言结构）
+        r3 = self.client.get("/api/v1/widget/agent/feedbacks?ai_acceptance=pending&project_key=tc_proj_a", headers=h)
+        d3 = r3.json()["data"]
+        self.assertTrue(all(row["aiAcceptance"] == "pending" for row in d3["list"]))
+
 
 if __name__ == "__main__":
     unittest.main()

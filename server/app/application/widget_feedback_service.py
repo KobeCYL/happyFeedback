@@ -606,6 +606,9 @@ def list_feedbacks(
     keyword: Optional[str] = None,
     days: Optional[int] = None,
     reporter_role: Optional[str] = None,
+    ai_acceptance: Optional[str] = None,
+    dev_acceptance: Optional[str] = None,
+    qa_acceptance: Optional[str] = None,
 ) -> Dict[str, Any]:
     query = session.query(WidgetFeedbackModel)
     if project_key:
@@ -623,6 +626,12 @@ def list_feedbacks(
         query = query.filter(WidgetFeedbackModel.priority == priority)
     if reporter_role:
         query = query.filter(WidgetFeedbackModel.reporter_role == reporter_role)
+    if ai_acceptance:
+        query = query.filter(WidgetFeedbackModel.ai_acceptance == ai_acceptance)
+    if dev_acceptance:
+        query = query.filter(WidgetFeedbackModel.dev_acceptance == dev_acceptance)
+    if qa_acceptance:
+        query = query.filter(WidgetFeedbackModel.qa_acceptance == qa_acceptance)
     if hot is not None:
         query = query.filter(WidgetFeedbackModel.hot == (1 if hot else 0))
     if keyword:
@@ -785,7 +794,15 @@ def update_feedback(
     if status:
         if status not in FEEDBACK_STATUSES:
             raise WidgetError(422, f"Invalid status: {status}")
+        if from_agent and status == "accepted":
+            raise WidgetError(403, "验收完(accepted)需人工三关验收，AI 最多标到 fixed")
         fb.status = status
+        if status == "fixed" and not fb.fixed_at:
+            fb.fixed_at = datetime.now()
+        if status == "accepted" and not fb.accepted_at:
+            fb.accepted_at = datetime.now()
+        if status in ("pending_fix", "fixing", "spam", "wontfix"):
+            fb.accepted_at = None
     if priority:
         if priority not in PRIORITY_ORDER:
             raise WidgetError(422, f"Invalid priority: {priority}")

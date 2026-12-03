@@ -56,6 +56,9 @@ class WidgetFeedbackPatchRequest(BaseModel):
     status: Optional[str] = Field(None, description="pending_fix/fixing/fixed/accepted/wontfix/spam")
     priority: Optional[str] = Field(None, description="P1~P4")
     adminNote: Optional[str] = Field(None, description="处理说明")
+    aiAcceptance: Optional[str] = Field(None, description="AI 验收: passed/failed/pending")
+    devAcceptance: Optional[str] = Field(None, description="开发验收: passed/failed/pending")
+    qaAcceptance: Optional[str] = Field(None, description="测试验收: passed/failed/pending")
 
 
 def _slugify(name: str) -> str:
@@ -247,6 +250,11 @@ async def patch_widget_feedback(
             session, feedback_id,
             status=body.status, priority=body.priority, admin_note=body.adminNote,
         )
+        # 三关验收（管理员可代设任意关；P3 起按角色硬约束）
+        from app.application.widget_fix_service import set_acceptance
+        for gate, val in (("ai", body.aiAcceptance), ("dev", body.devAcceptance), ("qa", body.qaAcceptance)):
+            if val:
+                fb = set_acceptance(session, feedback_id, gate, val, from_agent=False)
     except WidgetError as e:
         raise _http(e)
     return {"data": feedback_to_dict(fb)}

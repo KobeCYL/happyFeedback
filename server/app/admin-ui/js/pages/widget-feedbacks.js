@@ -1,6 +1,7 @@
-// Widget Feedbacks - 反馈插件管理页（列表 + 轨迹查看器 + 高频榜 + 项目管理）
+// Widget Feedbacks - 反馈插件管理页（列表 + 高频榜 + 项目管理）；详情在 #page-detail（双栏闭环版）
 // 模块版本统一走 index.html 的 import map（#api/#ui/#page-*），本文件不再手写 ?v=
 import { api } from '#api';
+import { showDetailModal } from '#page-detail';
 
 let currentPage = 1;
 const pageSize = 20;
@@ -144,7 +145,7 @@ async function loadList() {
                     <td><button class="btn btn-secondary btn-sm" data-id="${f.id}">详情</button></td>
                 </tr>`).join('');
             tbody.querySelectorAll('button[data-id]').forEach(b =>
-                b.addEventListener('click', () => showDetailModal(b.dataset.id)));
+                b.addEventListener('click', () => showDetailModal(b.dataset.id, () => loadList())));
             renderPagination(total);
         }
     } catch (e) {
@@ -161,251 +162,6 @@ function renderPagination(total) {
         <button class="btn btn-secondary btn-sm" ${currentPage >= totalPages ? 'disabled' : ''} id="wfNext">下一页</button>`;
     document.getElementById('wfPrev')?.addEventListener('click', () => { if (currentPage > 1) { currentPage--; loadList(); } });
     document.getElementById('wfNext')?.addEventListener('click', () => { if (currentPage < totalPages) { currentPage++; loadList(); } });
-}
-
-// ============ 详情弹窗（含轨迹查看器） ============
-
-async function showDetailModal(id) {
-    const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
-    overlay.innerHTML = `
-    <div class="modal-card wf-detail-card">
-        <div class="modal-header"><h3>反馈详情</h3><button class="modal-close">&times;</button></div>
-        <div class="modal-body"><div class="loading"><div class="spinner"></div></div></div>
-    </div>`;
-    document.body.appendChild(overlay);
-    const close = () => document.body.removeChild(overlay);
-    overlay.querySelector('.modal-close').addEventListener('click', close);
-
-    let fb;
-    try {
-        const res = await api.getWidgetFeedback(id);
-        fb = res.data;
-    } catch (e) {
-        overlay.querySelector('.modal-body').innerHTML = `<p style="color:#f53f3f">加载失败：${escapeHtml(e.message)}</p>`;
-        return;
-    }
-
-    const body = overlay.querySelector('.modal-body');
-    body.innerHTML = `
-        <div class="wf-meta">
-            <div><span class="wf-meta-k">项目</span>${escapeHtml(fb.projectKey || fb.projectId)}</div>
-            <div><span class="wf-meta-k">角色</span><span class="badge ${ROLE_BADGE[fb.reporterRole]?.[0] || 'badge-blue'}">${ROLE_BADGE[fb.reporterRole]?.[1] || '👤 用户'}</span></div>
-            <div><span class="wf-meta-k">类型</span>${PROBLEM_TYPE_LABELS[fb.problemType] || fb.problemType}</div>
-            <div><span class="wf-meta-k">优先级</span><span class="badge ${fb.priority === 'P1' ? 'badge-red' : 'badge-gray'}">${fb.priority}${fb.hot ? ' 🔥高频' : ''}</span></div>
-            <div><span class="wf-meta-k">用户</span>${escapeHtml(fb.hostUserId || '未绑定')}</div>
-            <div><span class="wf-meta-k">联系</span>${escapeHtml(fb.contact || '-')}</div>
-            <div><span class="wf-meta-k">页面</span>${escapeHtml(fb.pageUrl || '-')}</div>
-            <div><span class="wf-meta-k">时间</span>${escapeHtml((fb.createDate || '').replace('T', ' '))}</div>
-            <div><span class="wf-meta-k">积分</span>${fb.rewardPoints > 0 ? '+' + fb.rewardPoints : '未发放'}</div>
-            <div><span class="wf-meta-k">窗口</span>${fb.viewport?.w ? fb.viewport.w + '×' + fb.viewport.h : '-'}</div>
-        </div>
-        <div class="wf-content">${escapeHtml(fb.content)}</div>
-        ${pickedList(fb).map((el, i) => renderElementCard(el, i, pickedList(fb).length)).join('')}
-        ${fb.answerText ? `<div class="wf-answer"><b>RAGFlow 回答：</b>${escapeHtml(fb.answerText)}</div>` : ''}
-        ${fb.hasScreenshot ? `<div class="wf-section-title">📸 页面截图（提交瞬间）</div><div id="wfShotBox" style="text-align:center;background:#f2f3f5;border-radius:8px;padding:8px"><span style="color:#86909c;font-size:12px">截图加载中…</span></div>` : ''}
-        <div class="wf-section-title">🖱️ 操作轨迹（${fb.trajectory?.events?.length || 0} 条 / 最近 ${Math.round((fb.trajectory?.capturedWindowMs || 0) / 1000)}s）</div>
-        <div class="wf-trajectory"></div>
-        <div class="wf-section-title">📜 会话行为流（${fb.behaviorEvents?.length || 0} 条 / 用户此前的完整操作历史）</div>
-        <div class="wf-behavior"></div>
-        <div class="wf-section-title">💰 奖励通知</div>
-        <div class="wf-rewards"></div>
-        <div class="wf-section-title">✅ 处理</div>
-        <div class="wf-actions">
-            <textarea class="form-input wf-note" rows="2" placeholder="处理说明（回写留痕）">${escapeHtml(fb.adminNote || '')}</textarea>
-            <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-                <button class="btn btn-secondary btn-sm wf-set" data-status="fixing">开始修复</button>
-                <button class="btn btn-primary btn-sm wf-set" data-status="fixed">标记修复完</button>
-                <button class="btn btn-secondary btn-sm wf-set" data-status="accepted">验收完成</button>
-                <button class="btn btn-secondary btn-sm wf-set" data-status="wontfix">不修复</button>
-                <button class="btn btn-secondary btn-sm wf-set" data-status="spam">标记垃圾</button>
-                ${fb.priority !== 'P1' ? '<button class="btn btn-secondary btn-sm" id="wfP1">升至 P1</button>' : ''}
-            </div>
-            <div class="wf-save-msg" style="color:#059669;font-size:12px;margin-top:6px;display:none">已保存</div>
-        </div>`;
-
-    body.querySelector('.wf-trajectory').innerHTML = renderTrajectory(fb);
-    bindClickMapToggle(body);
-    renderRewardEvents(body, fb);
-    bindStatusActions(body, fb, () => { close(); loadList(); });
-    renderBehavior(body, fb);
-    renderScreenshot(body, fb.id, fb.hasScreenshot);
-}
-
-function renderBehavior(body, fb) {
-    const box = body.querySelector('.wf-behavior');
-    if (!box) return;
-    const evs = fb.behaviorEvents || [];
-    if (!evs.length) {
-        box.innerHTML = '<div style="color:#86909c;font-size:13px">无会话行为流（未开启 behavior_enabled 或该会话无上报）</div>';
-        return;
-    }
-    const icons = { pageview: '📄', click: '🖱️', api: '🌐', js_error: '❌', console_error: '💥' };
-    // 默认折叠只展示最近 12 条，点展开看全部（AI/人工复现完整历史）
-    const shown = evs.slice(-12);
-    const line = ev => {
-        const p = ev.payload || {};
-        let desc = '';
-        switch (ev.type) {
-            case 'pageview': desc = `访问 <b>${escapeHtml(p.url || '')}</b>`; break;
-            case 'click': desc = `点击 ${escapeHtml(p.target || p.selector || '')}`; break;
-            case 'api': desc = `${escapeHtml(p.method || 'GET')} ${escapeHtml(p.url || '')} → <b>${Number(p.status) || 0}</b>${p.respSnippet ? `<div class="wf-snippet">${escapeHtml(truncate(p.respSnippet, 100))}</div>` : ''}`; break;
-            case 'js_error': desc = `JS异常：${escapeHtml(p.message || '')}`; break;
-            case 'console_error': desc = `console.error：${escapeHtml(p.message || '')}`; break;
-            default: desc = escapeHtml(JSON.stringify(p).slice(0, 80));
-        }
-        const isErr = ev.type === 'js_error' || ev.type === 'console_error' || (ev.type === 'api' && (Number(p.status) >= 400 || Number(p.status) === 0));
-        return `<div class="wf-ev ${isErr ? 'wf-ev-err' : ''}"><span class="wf-ev-t">${escapeHtml((ev.t || '').replace('T', ' ').slice(5))}</span><span class="wf-ev-icon">${icons[ev.type] || '•'}</span><span class="wf-ev-desc">${desc}</span></div>`;
-    };
-    box.innerHTML = `
-        <div class="wf-ev-list" style="max-height:220px">${shown.map(line).join('')}</div>
-        ${evs.length > shown.length ? `<button class="btn btn-secondary btn-sm wf-behavior-more" style="margin-top:8px">展开全部 ${evs.length} 条</button>` : ''}`;
-    box.querySelector('.wf-behavior-more')?.addEventListener('click', () => {
-        box.querySelector('.wf-ev-list').innerHTML = evs.map(line).join('');
-    });
-}
-
-function renderScreenshot(body, fbId, has) {
-    const box = body.querySelector('#wfShotBox');
-    if (!box || !has) return;
-    // 截图 dataURL 较大，按需加载（点开详情才拉）
-    api.getWidgetFeedback(fbId + '?include_screenshot=true').then(res => {
-        const shot = res.data?.screenshot;
-        if (!shot) { box.innerHTML = '<span style="color:#86909c;font-size:12px">截图不可用</span>'; return; }
-        box.innerHTML = `<img src="${shot}" style="max-width:100%;border-radius:6px" alt="页面截图">`;
-    }).catch(() => {
-        box.innerHTML = '<span style="color:#86909c;font-size:12px">截图加载失败</span>';
-    });
-}
-
-function renderTrajectory(fb) {
-    const events = (fb.trajectory && fb.trajectory.events) || [];
-    if (!events.length) return '<div style="color:#86909c;font-size:13px">无轨迹数据</div>';
-    const icons = { pageview: '📄', click: '🖱️', api: '🌐', js_error: '❌', console_error: '💥' };
-    let clickSeq = 0;
-    const lines = events.map(ev => {
-        const t = (ev.t / 1000).toFixed(1);
-        let desc = '';
-        let errClass = '';
-        switch (ev.type) {
-            case 'pageview':
-                desc = `访问 <b>${escapeHtml(ev.url || '')}</b>${ev.via && ev.via !== 'init' ? '（路由跳转）' : ''}`;
-                break;
-            case 'click':
-                clickSeq++;
-                desc = `<b>第${clickSeq}步</b> 点击 ${escapeHtml(ev.target || ev.selector || '')}`;
-                break;
-            case 'api': {
-                const ok = ev.status >= 200 && ev.status < 400;
-                errClass = ok ? '' : 'wf-ev-err';
-                const status = Number(ev.status) || 0;
-                const dur = Number(ev.durationMs);
-                desc = `${escapeHtml(ev.method || 'GET')} ${escapeHtml(ev.url || '')} → <b>${status}</b>（${Number.isFinite(dur) ? dur : '?'}ms）`;
-                if (ev.respSnippet) desc += `<div class="wf-snippet" title="${escapeHtml(ev.respSnippet)}">${escapeHtml(truncate(ev.respSnippet, 120))}</div>`;
-                break;
-            }
-            case 'js_error':
-                errClass = 'wf-ev-err';
-                desc = `JS异常：${escapeHtml(ev.message || '')}<div class="wf-snippet">${escapeHtml(ev.source || '')}</div>`;
-                break;
-            case 'console_error':
-                errClass = 'wf-ev-err';
-                desc = `console.error：${escapeHtml(ev.message || '')}${ev.stack ? `<div class="wf-snippet">${escapeHtml(truncate(ev.stack, 150))}</div>` : ''}`;
-                break;
-            default:
-                desc = escapeHtml(JSON.stringify(ev).slice(0, 100));
-        }
-        return `<div class="wf-ev ${errClass}"><span class="wf-ev-t">${t}s</span><span class="wf-ev-icon">${icons[ev.type] || '•'}</span><span class="wf-ev-desc">${desc}</span></div>`;
-    }).join('');
-    return `
-        <div class="wf-ev-list">${lines}</div>
-        ${renderClickMap(fb, events)}
-        <div class="wf-cm-toggle"><button class="btn btn-secondary btn-sm" id="wfCmBtn">🗺️ 收起/展开点击位置图</button></div>
-        <div class="wf-clickmaps" style="display:none"></div>`;
-}
-
-function safePercent(v) {
-    // 位置值只放行 "12.3%" 格式（服务端已校验，这里双保险防 CSS 注入）
-    return typeof v === 'string' && /^\d{1,3}(\.\d{1,2})?%$/.test(v) ? v : '50%';
-}
-
-function renderClickMap(fb, events) {
-    const clicks = events.filter(e => e.type === 'click');
-    if (!clicks.length) return '';
-    const byPage = {};
-    clicks.forEach(c => { (byPage[c.pageUrl || fb.pageUrl || '/'] = byPage[c.pageUrl || fb.pageUrl || '/'] || []).push(c); });
-    const errs = events.filter(e => e.type === 'js_error' || e.type === 'console_error'
-        || (e.type === 'api' && (e.status >= 400 || e.status === 0)));
-
-    let html = '<div class="wf-clickmaps-inline">';
-    Object.entries(byPage).forEach(([page, cs]) => {
-        const dots = cs.map((c, i) =>
-            `<div class="wf-dot" style="left:${safePercent(c.x)};top:${safePercent(c.y)}" title="${escapeHtml(c.target)}"><span>${i + 1}</span></div>`).join('');
-        const errDots = errs.filter(e => (e.pageUrl || page) === page).map((e) =>
-            `<div class="wf-dot wf-dot-err" style="left:${safePercent(e.x)};top:${safePercent(e.y)}" title="${escapeHtml(e.message || e.url || 'error')}">✕</div>`).join('');
-        const [w, h] = [fb.viewport?.w || 1280, fb.viewport?.h || 800];
-        html += `
-            <div class="wf-map-block">
-                <div class="wf-map-page">${escapeHtml(page)}（${cs.length} 次点击${errs.length ? `，${errs.length} 个错误点✕` : ''}）</div>
-                <div class="wf-map" style="aspect-ratio:${w}/${h}">
-                    ${dots}${errDots}
-                </div>
-            </div>`;
-    });
-    return html + '</div>';
-}
-
-function bindClickMapToggle(body) {
-    const btn = body.querySelector('#wfCmBtn');
-    const map = body.querySelector('.wf-clickmaps');
-    const inline = body.querySelector('.wf-clickmaps-inline');
-    if (!btn || !map) return;
-    // 点击位置图默认放在轨迹列表之后（inline），toggle 只是折叠
-    btn.addEventListener('click', () => {
-        if (inline) inline.style.display = inline.style.display === 'none' ? '' : 'none';
-    });
-}
-
-function renderRewardEvents(body, fb) {
-    const box = body.querySelector('.wf-rewards');
-    const evs = fb.rewardEvents || [];
-    if (!evs.length) {
-        box.innerHTML = '<div style="color:#86909c;font-size:13px">无发奖通知（未配置回调或未满足发放条件）</div>';
-        return;
-    }
-    const badge = { success: 'badge-green', failed: 'badge-red', pending: 'badge-yellow' };
-    box.innerHTML = evs.map(ev => `
-        <div class="wf-reward-item">
-            <span class="badge ${badge[ev.status] || 'badge-gray'}">${ev.status}</span>
-            <code style="font-size:11px">${escapeHtml(ev.eventId)}</code>
-            <span style="font-size:12px;color:#86909c">尝试 ${ev.attempts} 次 ${ev.lastError ? '· ' + escapeHtml(truncate(ev.lastError, 60)) : ''}</span>
-            ${ev.status !== 'success' ? `<button class="btn btn-secondary btn-sm wf-resend" data-id="${fb.id}">重投</button>` : ''}
-        </div>`).join('');
-    box.querySelectorAll('.wf-resend').forEach(b => b.addEventListener('click', async () => {
-        try {
-            await api.resendWidgetReward(b.dataset.id);
-            alert('已发起重投，稍后刷新查看状态');
-        } catch (e) { alert('重投失败：' + e.message); }
-    }));
-}
-
-function bindStatusActions(body, fb, onSaved) {
-    body.querySelectorAll('.wf-set').forEach(b => b.addEventListener('click', async () => {
-        const note = body.querySelector('.wf-note').value.trim();
-        try {
-            await api.patchWidgetFeedback(fb.id, { status: b.dataset.status, adminNote: note || undefined });
-            body.querySelector('.wf-save-msg').style.display = 'block';
-            setTimeout(onSaved, 500);
-        } catch (e) { alert('保存失败：' + e.message); }
-    }));
-    const p1 = body.querySelector('#wfP1');
-    p1?.addEventListener('click', async () => {
-        const note = body.querySelector('.wf-note').value.trim();
-        try {
-            await api.patchWidgetFeedback(fb.id, { priority: 'P1', adminNote: note || undefined });
-            setTimeout(onSaved, 400);
-        } catch (e) { alert('保存失败：' + e.message); }
-    });
 }
 
 // ============ 高频榜弹窗 ============
@@ -555,28 +311,10 @@ function showProjectForm(parentOverlay, project) {
 }
 
 // ---- utils ----
-function safePercentStyle(v, fallback) {
-    return typeof v === 'string' && /^\d{1,3}(\.\d{1,2})?%$/.test(v) ? v : fallback;
-}
-
 function pickedList(fb) {
     // 新数据在 pickedElements 数组；旧数据回落单元素 pickedElement
     if (Array.isArray(fb.pickedElements) && fb.pickedElements.length) return fb.pickedElements;
     return fb.pickedElement ? [fb.pickedElement] : [];
-}
-function renderElementCard(el, idx = 0, total = 1) {
-    const rect = el.rect || {};
-    const inner = rect.w && rect.h ? `
-        <div class="wf-elem-box">
-            <div class="wf-elem-mark" style="left:${safePercentStyle(rect.x, '50%')};top:${safePercentStyle(rect.y, '50%')};width:${safePercentStyle(rect.w, '20%')};height:${safePercentStyle(rect.h, '10%')}"></div>
-        </div>` : '';
-    return `
-    <div class="wf-section-title">🎯 圈选元素${total > 1 ? `（${idx + 1}/${total}）` : ''}</div>
-    <div class="wf-element-card">
-        <div class="wf-elem-desc"><b>&lt;${escapeHtml(el.tag || '元素')}&gt;</b> ${escapeHtml(el.text || '')}</div>
-        <code class="wf-elem-selector">${escapeHtml(el.selector || '')}</code>
-        ${inner}
-    </div>`;
 }
 function truncate(s, n) {
     if (!s) return '';

@@ -18,8 +18,9 @@ from app.application.widget_feedback_service import (
     list_feedbacks,
     update_feedback,
 )
+from app.application.widget_fix_service import submit_fix_report, set_acceptance
 from app.infrastructure.persistence.database import get_session
-from app.infrastructure.persistence.models import WidgetFeedbackModel
+from app.infrastructure.persistence.models import WidgetFeedbackModel, WidgetProjectModel
 from app.shared.config import settings
 
 router = APIRouter(prefix="/widget/agent", tags=["反馈插件-Agent"])
@@ -38,9 +39,23 @@ def _http(e: WidgetError) -> HTTPException:
 
 
 class AgentFeedbackPatchRequest(BaseModel):
-    status: Optional[str] = Field(None, description="pending_fix/fixing/fixed/accepted/wontfix/spam")
+    status: Optional[str] = Field(None, description="pending_fix/fixing/fixed/accepted/wontfix/spam；accepted 为人工验收专属，AI 置 403")
     priority: Optional[str] = Field(None, description="P1~P4")
     adminNote: Optional[str] = Field(None, description="修复/分诊说明（自动加 [agent] 前缀）")
+
+
+class AgentFixReportRequest(BaseModel):
+    """AI 修复报告（闭环七要素的核心字段）"""
+    currentStory: str = Field(..., description="现状（用户故事口述：现在坏成什么样）")
+    rootCause: str = Field(..., description="本质原因（代码级根因）")
+    expectedStories: list = Field(..., description="未来期望（用户故事版本，1~5 条，剧本要求写满 5 条）")
+    solution: str = Field(..., description="解决方案（改了什么文件什么逻辑）")
+    verified: bool = Field(True, description="AI 自验结果：True=已验证通过")
+
+
+class AgentAcceptanceRequest(BaseModel):
+    gate: str = Field(..., description="ai/dev/qa；AI 只允许 ai 关，dev/qa 返回 403")
+    result: str = Field(..., description="pending/passed/failed")
 
 
 @router.get("/feedbacks")
@@ -48,9 +63,13 @@ async def agent_list_feedbacks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     project_key: Optional[str] = Query(None, alias="project_key"),
+    project_id: Optional[str] = Query(None, alias="project_id"),
     status: Optional[str] = Query(None),
     problem_type: Optional[str] = Query(None, alias="problem_type"),
     reporter_role: Optional[str] = Query(None, alias="reporter_role"),
+    ai_acceptance: Optional[str] = Query(None, alias="ai_acceptance"),
+    dev_acceptance: Optional[str] = Query(None, alias="dev_acceptance"),
+    qa_acceptance: Optional[str] = Query(None, alias="qa_acceptance"),
     priority: Optional[str] = Query(None),
     hot: Optional[int] = Query(None),
     keyword: Optional[str] = Query(None),
@@ -61,16 +80,29 @@ async def agent_list_feedbacks(
     try:
         result = list_feedbacks(
             session, page, page_size,
-            project_key=project_key, status=status, problem_type=problem_type,
+            project_id=project_id, project_key=project_key, status=status, problem_type=problem_type,
             reporter_role=reporter_role,
+            ai_acceptance=ai_acceptance, dev_acceptance=dev_acceptance, qa_acceptance=qa_acceptance,
             priority=priority, hot=hot, keyword=keyword, days=days,
         )
     except WidgetError as e:
         raise _http(e)
+    rows = result["list"]
+    # 补 projectKey（agent 行此前不带，AI 无法判断归属）
+    proj_ids = {r.project_id for r in rows}
+    key_map = {}
+    if proj_ids:
+        projs = session.query(WidgetProjectModel).filter(WidgetProjectModel.id.in_(proj_ids)).all()
+        key_map = {p.id: p.project_key for p in projs}
+    items = []
+    for r in rows:
+        d = feedback_to_dict(r)
+        d["projectKey"] = key_map.get(r.project_id)
+        items.append(d)
     return {
         "data": {
             "total": result["total"],
-            "list": [feedback_to_dict(r) for r in result["list"]],
+            "list": items,
         }
     }
 
@@ -109,6 +141,36 @@ async def agent_patch_feedback(
             status=body.status, priority=body.priority, admin_note=body.adminNote,
             from_agent=True,
         )
+    except WidgetError as e:
+        raise _http(e)
+    return {"data": feedback_to_dict(fb)}
+
+
+@router.post("/feedbacks/{feedback_id}/fix-report")
+async def agent_submit_fix_report(
+    feedback_id: str,
+    body: AgentFixReportRequest,
+    _=Depends(require_agent_key),
+    session: Session = Depends(get_session),
+):
+    """AI 修复报告：现状故事/根因/期望故事×5/方案/AI自验 → 通过则自动 fixed + ai=passed"""
+    try:
+        fb = submit_fix_report(session, feedback_id, body.model_dump(), from_agent=True)
+    except WidgetError as e:
+        raise _http(e)
+    return {"data": feedback_to_dict(fb)}
+
+
+@router.post("/feedbacks/{feedback_id}/acceptance")
+async def agent_set_acceptance(
+    feedback_id: str,
+    body: AgentAcceptanceRequest,
+    _=Depends(require_agent_key),
+    session: Session = Depends(get_session),
+):
+    """验收关设置。AI 仅限 ai 关（fix-report 已自动置）；dev/qa 关 403。"""
+    try:
+        fb = set_acceptance(session, feedback_id, body.gate, body.result, from_agent=True)
     except WidgetError as e:
         raise _http(e)
     return {"data": feedback_to_dict(fb)}

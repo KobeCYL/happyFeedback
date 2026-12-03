@@ -1,8 +1,8 @@
 """feedback-widget MCP Server（stdio）— 让 ZCode / Claude Code / Codex 直接读写用户反馈
 
 环境变量：
-  FEEDBACK_BASE_URL  feedback 服务地址（默认 http://127.0.0.1:8007，跨机用 t/p.feedback 域名）
-  WIDGET_AGENT_KEY   Agent API 密钥（feedback-backend config.yaml widget.agent_key）
+  FEEDBACK_BASE_URL  feedback 服务地址（默认 http://127.0.0.1:8700；跨机用 t/p.widget 域名）
+  WIDGET_AGENT_KEY   Agent API 密钥（服务端 .env 的 WIDGET_AGENT_KEY）
 
 MCP 配置示例：
   {
@@ -28,7 +28,7 @@ try:
 except ModuleNotFoundError:  # mcp 2.x 把 FastMCP 改名为 MCPServer
     from mcp.server.mcpserver import MCPServer as FastMCP
 
-BASE_URL = os.environ.get("FEEDBACK_BASE_URL", "http://127.0.0.1:8007").rstrip("/")
+BASE_URL = os.environ.get("FEEDBACK_BASE_URL", "http://127.0.0.1:8700").rstrip("/")
 AGENT_KEY = os.environ.get("WIDGET_AGENT_KEY", "")
 
 mcp = FastMCP("feedback-widget")
@@ -205,3 +205,39 @@ def export_feedbacks(
 
 if __name__ == "__main__":
     mcp.run()
+
+
+# ---- AI 一键接入（给其他项目装反馈能力） ----
+
+@mcp.tool()
+def list_projects() -> str:
+    """列出全部接入项目（projectKey/projectId/captureLevel/enabled + 现成嵌入参数）。
+    处理反馈前用它确认项目归属。"""
+    data = _call("GET", "/api/v1/widget/agent/projects")["data"]
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def create_project(name: str, project_key: Optional[str] = None,
+                   allowed_origins: Optional[list] = None,
+                   capture_level: Optional[str] = None) -> str:
+    """创建新接入项目（需服务端开启 widget.agent_project_write，默认 403）。
+    返回 projectKey 与现成嵌入参数；随后用 get_embed_guide 生成对方框架的接入代码。"""
+    body = {"name": name}
+    if project_key:
+        body["projectKey"] = project_key
+    if allowed_origins:
+        body["allowedOrigins"] = allowed_origins
+    if capture_level:
+        body["captureLevel"] = capture_level
+    data = _call("POST", "/api/v1/widget/agent/projects", body=body)["data"]
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def get_embed_guide(project_key: str, framework: str = "html") -> str:
+    """生成指定项目、指定框架的一行接入代码（html/next/vite/vue/python）+ 自检 curl。
+    建完项目后拿这个给对方项目写代码即可完成接入。"""
+    data = _call("GET", "/api/v1/widget/agent/embed-guide",
+                 params={"project_key": project_key, "framework": framework})["data"]
+    return json.dumps(data, ensure_ascii=False, indent=2)

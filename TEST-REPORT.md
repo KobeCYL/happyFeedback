@@ -1,3 +1,5 @@
+> ⚠️ 历史文档：阶段一报告（24 用例）。当前基线 45 用例，见 `server/tests/test_widget_feedback.py`。
+
 # 反馈插件 Widget 第一期 — 测试报告
 
 > 报告日期：2026-11-07（含第二阶段加固深测）｜ 环境：Windows 测试机 kobe-wins-book ｜ 服务：feedback-backend/feedback-h5 docker 容器 + 本机 MySQL(13306)

@@ -21,7 +21,7 @@ import urllib.request
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
-BASE = "http://localhost:8007/api/v1"
+BASE = "http://localhost:8700/api/v1"
 ADMIN = {"username": "admin", "password": "admin123"}
 PROJECT_KEY = "loadtest"
 
@@ -43,7 +43,7 @@ def submit_once(i, user_id):
         "content": f"负载测试第{i}条",
         "hostUserId": user_id,
         "fingerprint": f"load_fp_{secrets.token_hex(8)}",
-        "pageUrl": "http://localhost:8007/load",
+        "pageUrl": "http://localhost:8700/load",
         "trajectory": {"capturedWindowMs": 0, "events": []},
     }
     t0 = time.perf_counter()

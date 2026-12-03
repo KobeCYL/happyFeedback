@@ -115,31 +115,23 @@ async def create_widget_project(
     session: Session = Depends(get_session),
 ):
     _require_super_admin(current_user)
-    key = (body.projectKey or "").strip() or _slugify(body.name)
-    key = re.sub(r"[^a-z0-9_-]", "", key)[:64]
-    if not key:
-        raise HTTPException(status_code=422, detail="projectKey 无效")
-    if session.query(WidgetProjectModel).filter(WidgetProjectModel.project_key == key).first():
-        raise HTTPException(status_code=409, detail=f"projectKey 已存在: {key}")
+    from app.application.widget_project_service import create_project
 
-    import secrets as _secrets
-
-    project = WidgetProjectModel(
-        id=generate_id(),
-        project_key=key,
-        name=body.name.strip()[:128],
-        allowed_origins=[str(o).strip() for o in (body.allowedOrigins or []) if str(o).strip()] or None,
-        reward_points_per_feedback=max(0, int(body.rewardPointsPerFeedback or 0)),
-        reward_requires_user=1 if body.rewardRequiresUser else 0,
-        reward_callback_url=(body.rewardCallbackUrl or "").strip()[:512] or None,
-        reward_callback_secret=(body.rewardCallbackSecret or "").strip()[:128] or f"whsec_{_secrets.token_hex(16)}",
-        ragflow_chat_id=(body.ragflowChatId or "").strip()[:128] or None,
-        enabled=1 if body.enabled else 0,
-        capture_level=_norm_capture_level(body.captureLevel),
-        remark=(body.remark or "").strip()[:255] or None,
-    )
-    session.add(project)
-    session.commit()
+    try:
+        project = create_project(
+            session, body.name, project_key=body.projectKey,
+            allowed_origins=body.allowedOrigins,
+            reward_points_per_feedback=body.rewardPointsPerFeedback,
+            reward_requires_user=body.rewardRequiresUser,
+            reward_callback_url=body.rewardCallbackUrl,
+            reward_callback_secret=body.rewardCallbackSecret,
+            ragflow_chat_id=body.ragflowChatId,
+            enabled=body.enabled,
+            capture_level=body.captureLevel,
+            remark=body.remark,
+        )
+    except WidgetError as e:
+        raise _http(e)
     return {"data": project_to_dict(project, include_secret=True)}
 
 

@@ -1437,6 +1437,53 @@ class WidgetFeedbackTest(unittest.TestCase):
         r_p = self.client.get("/api/v1/widget/projects", headers=hdr)
         self.assertEqual(r_p.status_code, 200)
 
+    # ---- TC-53 agent 建项目：开关关 403 / 开 200 + 重名 409（tc16 越权仍过） ----
+
+    def test_tc53_agent_create_project(self):
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        cfg = settings._config.setdefault("widget", {})
+        # 开关关 → 403
+        cfg["agent_project_write"] = False
+        r_off = self.client.post("/api/v1/widget/agent/projects", json={"name": "TC AI 项目"}, headers=h)
+        self.assertEqual(r_off.status_code, 403)
+        # 开 → 200 返回 id/key/sdkUrl/adminEmbed
+        cfg["agent_project_write"] = True
+        r_on = self.client.post("/api/v1/widget/agent/projects", json={
+            "name": "TC AI 项目", "projectKey": "tc_ai_app", "captureLevel": "test"}, headers=h)
+        self.assertEqual(r_on.status_code, 200, r_on.text)
+        d = r_on.json()["data"]
+        self.assertEqual(d["projectKey"], "tc_ai_app")
+        self.assertTrue(d["id"])
+        self.assertIn("feedback-widget.js", d["sdkUrl"])
+        self.assertIn('data-project-key="tc_ai_app"', d["adminEmbed"])
+        # 重名 → 409
+        r_dup = self.client.post("/api/v1/widget/agent/projects", json={"name": "x", "projectKey": "tc_ai_app"}, headers=h)
+        self.assertEqual(r_dup.status_code, 409)
+        # 列表可用
+        r_list = self.client.get("/api/v1/widget/agent/projects", headers=h)
+        keys = [p["projectKey"] for p in r_list.json()["data"]["list"]]
+        self.assertIn("tc_ai_app", keys)
+        # tc16 语义保持：agent key 走不到 admin 后台端点（无 JWT → 401/403）
+        cfg["agent_project_write"] = False
+        r_admin_ep = self.client.post("/api/v1/widget/projects", json={"name": "x"}, headers=h)
+        self.assertIn(r_admin_ep.status_code, (401, 403))
+
+    # ---- TC-54 embed guide：各框架片段含正确 key/sdkUrl ----
+
+    def test_tc54_embed_guide(self):
+        self._create_project(key="tc_ai_app")  # setUp 的清理会删掉 tc53 建的项目，这里自建
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        for fw, must in (("html", "<script"), ("next", "next/script"), ("vite", "index.html"), ("python", "模板")):
+            r = self.client.get(f"/api/v1/widget/agent/embed-guide?project_key=tc_ai_app&framework={fw}", headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            guide = r.json()["data"]["guide"]
+            self.assertIn(must, guide)
+            self.assertIn("tc_ai_app", guide)
+            self.assertIn("curl", guide)
+        # 未知项目 → 404
+        r404 = self.client.get("/api/v1/widget/agent/embed-guide?project_key=nope", headers=h)
+        self.assertEqual(r404.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

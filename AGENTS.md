@@ -13,7 +13,7 @@ server/app/
   infrastructure/persistence/  # models.py(SQLAlchemy表) + database.py(建表+旧库补列迁移_ensure_legacy_columns)
   admin-ui/                 # 管理后台（原生 JS SPA，热更新）。js/pages/widget-feedbacks.js=反馈列表/详情
   shared/config.py          # settings：.env + config.yaml 的 widget.* 项
-server/tests/test_widget_feedback.py  # 全部单测（30 用例，SQLite 内存库，含安全/并发/限流/E2E mock）
+server/tests/test_widget_feedback.py  # 全部单测（45 用例，文件型 SQLite，含安全/并发/限流/闭环/E2E mock）
 mcp/feedback_mcp_server.py  # MCP server（list/get/stats/update/export 五工具），接 ZCode/Claude Code
 tools/mock_reward_receiver.py  # Webhook 验签示例（目标系统怎么幂等入账）
 docker-compose.yml          # db(mysql:8) + server(:8700)；数据卷 external 复用
@@ -65,19 +65,19 @@ curl -H "X-Widget-Agent-Key: wak_YOUR_AGENT_KEY" 'http://localhost:8700/api/v1/w
 ```bash
 cd server && python -m pytest tests/test_widget_feedback.py -q   # 30 passed 即绿
 ```
-新增功能必须补测试（模式：类内 self.client.post 打 API + 断言响应/DB）。
+新增功能必须补测试（模式：类内 self.client.post 打 API + 断言响应/DB）。当前 45 passed 为绿色基线。
 
 ## 常见改造攻略
 
 - **改 SDK / admin-ui**：直接改文件，容器是 bind mount（`./sdk:/app/sdk`、`./server/app/admin-ui:/app/app/admin-ui`），刷新页面即生效；浏览器需 Ctrl+F5 清缓存。
-- **改 Python 后端**：`docker compose build server && docker compose up -d`。已有旧库会由 `_ensure_legacy_columns()` 自动补新列（只支持加列，MySQL）。
+- **改 Python 后端**：`docker compose build server && docker compose up -d`。已有旧库会由 `_ensure_schema()`（双引擎通用补列）+ `_migrate_status_values()`（状态迁移）自动兼容。
 - **加反馈字段**：五处联动——① models.py 列 ② database.py 补列 ③ service `_sanitize_*` 清洗 + `feedback_to_dict` 输出 ④ controller Request 声明（pydantic 会静默丢弃未声明字段！） ⑤ admin-ui widget-feedbacks.js 展示。SDK 侧同步 payload。
-- **新站点接入**：后台建项目（key+来源白名单）→ 对方页面加 script → 若要发奖，配 reward_callback_url 并给对方 `tools/mock_reward_receiver.py` 当参考。
+- **新站点接入**：后台建项目（key+来源白名单）→ 对方页面加 script → 若要发奖，配 reward_callback_url 并给对方 `tools/mock_reward_receiver.py` 当参考。AI 全自动路径：MCP `create_project`（需 widget.agent_project_write=true）→ `get_embed_guide` 按框架给一行代码 → curl config 自检（剧本 skills/happyfeedback-onboard/SKILL.md）。
 - **安全红线**：所有 SDK 上来的字段必须白名单+截断清洗（rect 只放行 `^\d{1,3}(\.\d{1,2})?%$`）；真实 agent_key/whsec/JWT secret 只放 `.env`（已 gitignore），公开文件只允许占位符。
 
 ## 环境变量（.env）
 
-`MYSQL_ROOT_PASSWORD` / `WIDGET_PORT`(8700) / `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_JWT_SECRET` / `WIDGET_AGENT_KEY`（MCP 鉴权）/ `WIDGET_BEHAVIOR_ENABLED`、`WIDGET_SCREENSHOT_ENABLED`（生产关）/ `WIDGET_RAGFLOW_BASE_URL`、`WIDGET_RAGFLOW_API_KEY`（咨询自动答，不配则降级人工）。
+`MYSQL_ROOT_PASSWORD` / `WIDGET_PORT`(8700) / `ADMIN_USERNAME` / `ADMIN_PASSWORD` / `ADMIN_JWT_SECRET` / ``WIDGET_AGENT_KEY`（MCP 鉴权）/ `WIDGET_AGENT_PROJECT_WRITE`（AI 建项目开关，默认关）/ `WIDGET_CAPTURE_MAX_LEVEL`（采集级别上限 user/test）/ `WIDGET_BEHAVIOR_ENABLED`、`WIDGET_SCREENSHOT_ENABLED`（生产关）/ `WIDGET_RAGFLOW_BASE_URL`、`WIDGET_RAGFLOW_API_KEY`（咨询自动答，不配则降级人工）。
 
 ## 部署
 

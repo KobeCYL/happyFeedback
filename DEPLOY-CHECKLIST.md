@@ -1,3 +1,5 @@
+> ⚠️ 历史文档：写于独立仓库抽取前（路径/端口为旧 monorepo 语境）。当前部署：仓库根 `docker compose up -d`（:8700），迁移见 AGENTS.md。
+
 # 反馈插件 · 生产部署 Checklist（Windows 测试 → Mac 生产）
 
 > t = Windows 测试机（已全部验证通过）；p = Mac 生产（100.76.137.101，同 compose 全模块）。

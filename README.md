@@ -89,7 +89,7 @@ WIDGET_SCREENSHOT_ENABLED=true uvicorn app.main:app --port 8700
   "mcpServers": {
     "feedback-widget": {
       "command": "python",
-      "args": ["/path/to/feedback-widget-oss/mcp/feedback_mcp_server.py"],
+      "args": ["/path/to/happyFeedback/mcp/feedback_mcp_server.py"],
       "env": { "FEEDBACK_BASE_URL": "http://localhost:8700", "WIDGET_AGENT_KEY": "<key>" }
     }
   }
@@ -119,7 +119,7 @@ Python/FastAPI 验签示例见 `tools/mock_reward_receiver.py`。
 ## 文档索引
 
 - SDK 属性与身份识别：本文件下方「SDK 配置」
-- 测试报告：`TEST-REPORT.md`（24 自动化用例 + 200 并发压测）
+- 测试报告：`TEST-REPORT.md`（历史阶段报告；当前 45 自动化用例见 `server/tests/`）
 - 抽取自宿主项目的说明：`EXTRACTION-GUIDE.md`
 - 部署到已有环境：`DEPLOY-CHECKLIST.md`
 

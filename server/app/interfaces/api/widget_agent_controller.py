@@ -245,3 +245,75 @@ async def agent_dashboard(
         return {"data": get_dashboard(session, project_key=project_key, days=days)}
     except WidgetError as e:
         raise _http(e)
+
+
+# ---- AI 一键接入（S7）：项目列表 / 建项目（受开关）/ 嵌入指南 ----
+
+def _require_agent_project_write() -> None:
+    if not bool(settings.get("widget.agent_project_write", False)):
+        raise HTTPException(status_code=403, detail="AI 建项目未开放（widget.agent_project_write=false）")
+
+
+@router.get("/projects")
+async def agent_list_projects(
+    _=Depends(require_agent_key),
+    session: Session = Depends(get_session),
+):
+    """项目列表（AI 用 project_key/project_id 定位；不含密钥）"""
+    from app.application.widget_project_service import project_to_sdk_dict
+
+    rows = session.query(WidgetProjectModel).order_by(WidgetProjectModel.create_date.desc()).all()
+    base = str(settings.get("widget.public_base_url", "") or "").strip() or ""
+    return {"data": {"list": [project_to_sdk_dict(p, base) for p in rows]}}
+
+
+class AgentProjectCreateRequest(BaseModel):
+    name: str = Field(..., description="项目显示名")
+    projectKey: Optional[str] = Field(None, description="项目标识（缺省按名称生成）")
+    allowedOrigins: Optional[list] = Field(None, description="来源白名单，空=不限制")
+    captureLevel: Optional[str] = Field(None, description="user/test")
+    rewardPointsPerFeedback: int = Field(10)
+    remark: Optional[str] = Field(None)
+
+
+@router.post("/projects")
+async def agent_create_project(
+    body: AgentProjectCreateRequest,
+    _=Depends(require_agent_key),
+    session: Session = Depends(get_session),
+):
+    """AI 建项目：受 widget.agent_project_write 开关（默认关）。返回 id/key/嵌入参数。"""
+    _require_agent_project_write()
+    from app.application.widget_project_service import create_project, project_to_sdk_dict
+
+    try:
+        p = create_project(
+            session, body.name, project_key=body.projectKey,
+            allowed_origins=body.allowedOrigins,
+            reward_points_per_feedback=body.rewardPointsPerFeedback,
+            capture_level=body.captureLevel,
+            remark=body.remark or "created-by-agent",
+        )
+    except WidgetError as e:
+        raise _http(e)
+    return {"data": project_to_sdk_dict(p, str(settings.get("widget.public_base_url", "") or ""))}
+
+
+@router.get("/embed-guide")
+async def agent_embed_guide(
+    project_key: str = Query(..., alias="project_key"),
+    framework: str = Query("html"),
+    _=Depends(require_agent_key),
+    session: Session = Depends(get_session),
+):
+    """按框架输出一行接入代码 + 自检命令（AI 照抄即可完成接入）"""
+    p = session.query(WidgetProjectModel).filter(
+        WidgetProjectModel.project_key == project_key.strip()).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Unknown project key")
+    from app.application.widget_project_service import render_embed_guide
+
+    base = str(settings.get("widget.public_base_url", "") or "").strip() or ""
+    sdk_url = f"{base.rstrip('/')}/widget-sdk/feedback-widget.js" if base else "/widget-sdk/feedback-widget.js"
+    return {"data": {"projectKey": p.project_key, "sdkUrl": sdk_url,
+                     "framework": framework, "guide": render_embed_guide(p.project_key, sdk_url, framework)}}

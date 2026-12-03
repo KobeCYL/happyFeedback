@@ -1,6 +1,7 @@
 # HappyFeedback 接入指南 —— 5 分钟给你的网站装上反馈能力
 
 > 前提：你已经用 `docker compose up -d` 把 HappyFeedback 跑起来（默认 `http://localhost:8700`）。
+> 注意：**先建项目（第二节）再嵌入**——projectKey 不存在时 SDK config 拉取 404，悬浮球不出现。
 
 ## 一、嵌入代码（就是一行 script）
 

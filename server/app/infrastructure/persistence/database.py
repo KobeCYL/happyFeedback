@@ -70,6 +70,8 @@ def _ensure_legacy_columns():
                 conn.execute(text("CREATE INDEX idx_widget_feedback_role ON widget_feedback (reporter_role)"))
             if "picked_element" not in existing:
                 conn.execute(text("ALTER TABLE widget_feedback ADD COLUMN picked_element JSON NULL COMMENT '圈选目标元素'"))
+            if "picked_elements" not in existing:
+                conn.execute(text("ALTER TABLE widget_feedback ADD COLUMN picked_elements JSON NULL COMMENT '圈选元素数组(≤5)'"))
     except Exception:
         pass  # 表不存在时 create_all 会建
 

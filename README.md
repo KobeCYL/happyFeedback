@@ -3,7 +3,7 @@
 Sentry 式嵌入式用户反馈插件（前后端一体，MIT）—— 一行 `<script>` 嵌入任意网站。
 
 - **谁在说**：反馈者身份 👤用户 / 🧭产品 / 🧪测试，后台按角色分诊治理
-- **对着哪个元素说**：🎯 页面圈选（悬停高亮→点击锚定 tag/文案/selector/位置）
+- **对着哪个元素说**：🎯 页面圈选，**连续多选**（≤5 个）：悬停高亮→逐个点击锚定 tag/文案/selector/位置，Esc/✓ 完成
 - **带着什么证据**：20s 操作轨迹、接口报错片段、会话行为流、提交瞬间截图
 - 规则分诊 P1~P4、高频 hot、积分账本、签名 Webhook 发奖
 - AI（ZCode / Claude Code / Codex）经 MCP 读反馈（含圈选 selector）直接定位修复
@@ -25,7 +25,7 @@ Sentry 式嵌入式用户反馈插件（前后端一体，MIT）—— 一行 `<
 
 ![architecture](docs/images/architecture.svg)
 
-**元素圈选交互（真实录屏 GIF）**——选身份 → 🎯悬停高亮 → 点击锚定 → 提交：
+**元素圈选交互（真实录屏 GIF）**——选身份 → 🎯悬停高亮 → 连续圈选 2 个元素（虚线常驻框 + 2/5 计数条）→ Esc 完成带 chips 回面板 → 后台双元素卡片：
 
 ![demo](docs/images/demo-element-picker.gif)
 
@@ -70,7 +70,7 @@ WIDGET_SCREENSHOT_ENABLED=true uvicorn app.main:app --port 8700
 | 20s 操作轨迹 | 点击(元素+视口坐标)/页面路由/接口调用(失败含响应片段,脱敏)/JS异常/console.error |
 | 会话行为流 | 测试阶段可开启持续上报，完整还原"用户从进来到提交反馈做了什么" |
 | 自动截图 | 测试阶段提交反馈瞬间自动截图，后台详情直接看图复现 |
-| 元素圈选 | 🎯 悬停高亮→点击锚定；后台详情可视化元素卡片 |
+| 元素圈选 | 🎯 连续多选（≤5）：悬停高亮→点击锚定，已选挂虚线框+计数条，查重护栏；后台详情逐元素卡片（1/2、2/2） |
 | 用户识别 | identify() > 宿主函数 > /auth/me 端点 > localStorage JWT > 全局变量，来源入库可追溯 |
 | 积分账本 | GET_LOCK 串行化，balance_after 严格单调；200 并发实测零错账 |
 | 奖励 Webhook | HMAC-SHA256 签名，目标系统按 eventId 幂等入账；失败重试 + 启动补投 + 增量对账拉取 |
@@ -134,8 +134,12 @@ Python/FastAPI 验签示例见 `tools/mock_reward_receiver.py`。
 | `data-behavior` | 会话行为流 on/off/auto（auto 跟随服务端开关） | auto |
 | `data-screenshot` | 自动截图 on/off/auto | auto |
 
-运行时 API：`FeedbackWidget.open()/close()/identify(id)/setUserProvider(fn)/setContact(c)/destroy()`
+运行时 API：`FeedbackWidget.open()/close()/identify(id)/setUserProvider(fn)/setContact(c)/pickElement()/getPickedElements()/destroy()`
 事件：`window.addEventListener('feedbackwidget:submitted', e => e.detail)`
+
+## 给 AI 看的版本
+
+`AGENTS.md`（仓库根）是面向 AI 助手的高密度说明书：仓库地图 / 30 秒跑起来 / API curl 速查 / 数据模型 / 常见改造攻略。ZCode / Claude Code / Cursor / Codex 会自动加载。
 
 ## License
 

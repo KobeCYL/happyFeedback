@@ -25,7 +25,7 @@
   <text x="124" y="290" text-anchor="middle" font-size="12" font-weight="700" fill="#3b4bcc">SDK 悬浮球（零依赖单文件）</text>
   <g font-size="10.5" fill="#3f4a6b">
     <text x="124" y="310" text-anchor="middle">👤🧭🧪 身份 chips（默认可配）</text>
-    <text x="124" y="327" text-anchor="middle">🎯 圈选：hover 高亮 → 点击锚定</text>
+    <text x="124" y="327" text-anchor="middle">🎯 圈选：hover 高亮 → 连续多选(≤5)锚定</text>
     <text x="124" y="344" text-anchor="middle">20s 轨迹 / 行为流 / 截图</text>
     <text x="124" y="361" text-anchor="middle">登录身份自动识别（JWT/端点）</text>
     <text x="124" y="378" text-anchor="middle">FeedbackWidget.open()/pickElement()</text>
@@ -79,7 +79,7 @@
   <rect x="24" y="524" width="932" height="66" rx="12" fill="#101828"/>
   <g font-size="11.5" fill="#e6e9f2">
     <text x="44" y="550" font-weight="700" fill="#fff">用户动线</text>
-    <text x="110" y="550">选身份 → 🎯圈选元素（hover高亮·点击锚定）→ 写一句 → 提交（自动带轨迹/截图/行为流）→ 分诊P1~P4 → 积分到账 + Webhook 通知你的系统 → AI 拿 selector 修 bug → 回写 resolved</text>
+    <text x="110" y="550">选身份 → 🎯连续圈选元素（hover高亮·多选≤5·Esc完成）→ 写一句 → 提交（自动带轨迹/截图/行为流）→ 分诊P1~P4 → 积分到账 + Webhook 通知你的系统 → AI 拿 selector 修 bug → 回写 resolved</text>
     <text x="110" y="572" fill="#9aa3b8">Sentry 式接入：&lt;script src="…/widget-sdk/feedback-widget.js" data-project-key="my-app" data-default-role="tester" defer&gt;&lt;/script&gt;</text>
   </g>
 </svg>

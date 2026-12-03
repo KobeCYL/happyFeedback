@@ -336,6 +336,7 @@ def create_reward_event(
 
 _PICKED_TEXT_KEYS = ("tag", "text", "selector", "pageUrl")
 _PICKED_TEXT_LIMITS = {"tag": 32, "text": 80, "selector": 512, "pageUrl": 512}
+MAX_PICKED_ELEMENTS = 5  # 单条反馈最多圈选元素数（SDK 同步限制）
 
 
 def _sanitize_picked_element(el: Any) -> Optional[Dict[str, Any]]:
@@ -353,6 +354,18 @@ def _sanitize_picked_element(el: Any) -> Optional[Dict[str, Any]]:
         if clean_rect:
             out["rect"] = clean_rect
     return out or None
+
+
+def _sanitize_picked_elements(items: Any) -> List[Dict[str, Any]]:
+    """圈选元素数组清洗：逐个走单元素白名单，最多保留 MAX_PICKED_ELEMENTS 个。"""
+    if not isinstance(items, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in items[:MAX_PICKED_ELEMENTS]:
+        clean = _sanitize_picked_element(item)
+        if clean:
+            out.append(clean)
+    return out
 
 
 def _validate_screenshot(dataurl: Any) -> Optional[str]:
@@ -465,7 +478,11 @@ def submit_feedback(session: Session, payload: Dict[str, Any], request) -> Dict[
     reporter_role = str(payload.get("reporterRole") or "user").strip().lower()[:16]
     if reporter_role not in REPORTER_ROLES:
         reporter_role = "user"
+    picked_elements = _sanitize_picked_elements(payload.get("pickedElements"))
     picked_element = _sanitize_picked_element(payload.get("pickedElement"))
+    if not picked_elements and picked_element:
+        picked_elements = [picked_element]  # 兼容只发单个 pickedElement 的旧 SDK
+    picked_element = picked_elements[0] if picked_elements else None  # 旧字段=第一个
     contact = str(payload.get("contact") or "")[:128] or None
     client_ip = request.client.host if request.client else None
 
@@ -508,6 +525,7 @@ def submit_feedback(session: Session, payload: Dict[str, Any], request) -> Dict[
         user_source=user_source,
         reporter_role=reporter_role,
         picked_element=picked_element,
+        picked_elements=picked_elements or None,
         fingerprint=fingerprint,
         page_url=_normalize_page_url(payload.get("pageUrl")) or None,
         page_title=str(payload.get("pageTitle") or "")[:255] or None,
@@ -619,7 +637,8 @@ def feedback_to_dict(fb: WidgetFeedbackModel, include_trajectory: bool = False,
         "hostUserId": fb.host_user_id,
         "userSource": fb.user_source,
         "reporterRole": fb.reporter_role or "user",
-        "pickedElement": fb.picked_element,
+        "pickedElement": fb.picked_element,  # 旧字段=第一个（老消费者兼容）
+        "pickedElements": fb.picked_elements or ([fb.picked_element] if fb.picked_element else []),
         "sessionId": fb.session_id,
         "fingerprint": fb.fingerprint,
         "pageUrl": fb.page_url,

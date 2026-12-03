@@ -50,15 +50,17 @@
 FeedbackWidget.open();                      // 自己的按钮触发面板
 FeedbackWidget.identify(userId);            // 登录后绑定用户（积分对账锚点）
 FeedbackWidget.setRole('pm');               // 切换身份
-FeedbackWidget.pickElement();               // 直接进入元素圈选模式
+FeedbackWidget.pickElement();               // 直接进入连续圈选模式（多选≤5）
+FeedbackWidget.getPickedElements();         // 当前已圈选的元素数组
 window.addEventListener('feedbackwidget:submitted', e => console.log(e.detail));
 ```
 
 ## 五、反馈者会看到什么
 
 - **身份三选一**：👤 用户 / 🧭 产品 / 🧪 测试（进后台分角色治理）
-- **🎯 圈选元素**：点一下 → 页面进入选态（悬停高亮）→ 点中出问题的元素 →
-  反馈自动锚定 tag/文案/selector/位置（Esc 取消）
+- **🎯 圈选元素（连续多选，≤5 个）**：点「圈选元素」→ 页面进入选态（悬停高亮）→
+  **逐个点击**出问题的元素，每锚定一个就挂虚线常驻框、顶部计数条 +1（重复点击同一元素会被拦）→
+  Esc 或 ✓ 完成回到面板，每个已选元素一个可删除的 chip → 反馈自动锚定各自的 tag/文案/selector/位置
 - 提交自动附带最近 20s 操作轨迹；测试环境可开行为流+截图（服务端 `.env` 开关）
 
 ## 六、React / Next.js / Vue 接入

@@ -134,7 +134,7 @@ async function loadList() {
                     <td>${escapeHtml((f.createDate || '').replace('T', ' '))}</td>
                     <td><strong>${escapeHtml(f.projectName || f.projectKey || '-')}</strong></td>
                     <td><span class="badge ${ROLE_BADGE[f.reporterRole]?.[0] || 'badge-gray'}">${ROLE_BADGE[f.reporterRole]?.[1] || '用户'}</span></td>
-                    <td>${PROBLEM_TYPE_LABELS[f.problemType] || f.problemType}${f.pickedElement ? ' 🎯' : ''}</td>
+                    <td>${PROBLEM_TYPE_LABELS[f.problemType] || f.problemType}${pickedList(f).length ? ' 🎯' + (pickedList(f).length > 1 ? '×' + pickedList(f).length : '') : ''}</td>
                     <td><span class="badge ${f.priority === 'P1' ? 'badge-red' : f.priority === 'P2' ? 'badge-yellow' : 'badge-gray'}">${f.priority}${f.hot ? ' 🔥' : ''}</span></td>
                     <td title="${escapeHtml(f.content)}">${truncate(f.content, 36)}</td>
                     <td>${escapeHtml(f.hostUserId || '-')}${f.contact ? `<div style="font-size:11px;color:#86909c">${escapeHtml(f.contact)}</div>` : ''}</td>
@@ -201,7 +201,7 @@ async function showDetailModal(id) {
             <div><span class="wf-meta-k">窗口</span>${fb.viewport?.w ? fb.viewport.w + '×' + fb.viewport.h : '-'}</div>
         </div>
         <div class="wf-content">${escapeHtml(fb.content)}</div>
-        ${fb.pickedElement ? renderElementCard(fb.pickedElement) : ''}
+        ${pickedList(fb).map((el, i) => renderElementCard(el, i, pickedList(fb).length)).join('')}
         ${fb.answerText ? `<div class="wf-answer"><b>RAGFlow 回答：</b>${escapeHtml(fb.answerText)}</div>` : ''}
         ${fb.hasScreenshot ? `<div class="wf-section-title">📸 页面截图（提交瞬间）</div><div id="wfShotBox" style="text-align:center;background:#f2f3f5;border-radius:8px;padding:8px"><span style="color:#86909c;font-size:12px">截图加载中…</span></div>` : ''}
         <div class="wf-section-title">🖱️ 操作轨迹（${fb.trajectory?.events?.length || 0} 条 / 最近 ${Math.round((fb.trajectory?.capturedWindowMs || 0) / 1000)}s）</div>
@@ -558,14 +558,19 @@ function safePercentStyle(v, fallback) {
     return typeof v === 'string' && /^\d{1,3}(\.\d{1,2})?%$/.test(v) ? v : fallback;
 }
 
-function renderElementCard(el) {
+function pickedList(fb) {
+    // 新数据在 pickedElements 数组；旧数据回落单元素 pickedElement
+    if (Array.isArray(fb.pickedElements) && fb.pickedElements.length) return fb.pickedElements;
+    return fb.pickedElement ? [fb.pickedElement] : [];
+}
+function renderElementCard(el, idx = 0, total = 1) {
     const rect = el.rect || {};
     const inner = rect.w && rect.h ? `
         <div class="wf-elem-box">
             <div class="wf-elem-mark" style="left:${safePercentStyle(rect.x, '50%')};top:${safePercentStyle(rect.y, '50%')};width:${safePercentStyle(rect.w, '20%')};height:${safePercentStyle(rect.h, '10%')}"></div>
         </div>` : '';
     return `
-    <div class="wf-section-title">🎯 圈选元素</div>
+    <div class="wf-section-title">🎯 圈选元素${total > 1 ? `（${idx + 1}/${total}）` : ''}</div>
     <div class="wf-element-card">
         <div class="wf-elem-desc"><b>&lt;${escapeHtml(el.tag || '元素')}&gt;</b> ${escapeHtml(el.text || '')}</div>
         <code class="wf-elem-selector">${escapeHtml(el.selector || '')}</code>

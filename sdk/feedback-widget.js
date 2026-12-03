@@ -88,7 +88,7 @@
     contact: null,
     selectedType: 'bug',
     selectedRole: null,     // user/pm/tester（构建 UI 时取 cfg.defaultRole）
-    pickedElement: null,    // 🎯 圈选的目标元素 {tag,text,selector,rect,pageUrl}
+    pickedElements: [],     // 🎯 圈选的目标元素数组（≤MAX_PICKED 个）{tag,text,selector,rect,pageUrl}
     config: null,          // /public/config 返回
     submitting: false,
     sessionId: (function () {
@@ -715,8 +715,10 @@
       '.fw-label-row{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#4e5969;margin:10px 0 6px;}' +
       '.fw-pick-btn{border:none;background:none;color:' + cfg.accent + ';cursor:pointer;font-size:12px;padding:0;font-weight:600;}' +
       '.fw-pick-btn:hover{text-decoration:underline;}' +
-      '.fw-picked{display:flex;align-items:center;gap:6px;background:#eef4ff;border:1px dashed ' + cfg.accent + ';border-radius:8px;padding:6px 10px;font-size:12px;color:#1f2329;margin-bottom:6px;}' +
-      '.fw-picked .fw-picked-x{border:none;background:none;cursor:pointer;color:#86909c;font-size:15px;line-height:1;padding:0 2px;}' +
+      '.fw-picked{display:flex;flex-direction:column;gap:6px;margin-bottom:6px;}' +
+      '.fw-picked-item{display:flex;align-items:center;gap:6px;background:#eef4ff;border:1px dashed ' + cfg.accent + ';border-radius:8px;padding:6px 10px;font-size:12px;color:#1f2329;}' +
+      '.fw-picked-item .fw-picked-x{border:none;background:none;cursor:pointer;color:#86909c;font-size:15px;line-height:1;padding:0 2px;}' +
+      '.fw-picked-item .fw-picked-tag{flex-shrink:0;font-weight:600;color:' + cfg.accent + ';}' +
       '.fw-hint{font-size:12px;color:#ff7d00;margin-top:8px;}' +
       '.fw-submit{width:100%;border:none;border-radius:8px;background:' + cfg.accent + ';color:#fff;' +
       'padding:10px 0;font-size:14px;font-weight:600;cursor:pointer;margin-top:12px;}' +
@@ -850,8 +852,10 @@
     document.body.appendChild(host);
   }
 
-  // ================== 🎯 元素圈选（选中出问题的元素再反馈） ==================
+  // ================== 🎯 元素圈选（连续多选：点击锚定多个元素，Esc/✓ 完成） ==================
   var pickLayer = null, pickTip = null, pickTarget = null, picking = false;
+  var pickBar = null, pickBarCount = null, pickBarMsg = null, pickMarks = [];
+  var MAX_PICKED = 5;  // 单条反馈最多圈选数（与服务端 MAX_PICKED_ELEMENTS 一致）
 
   function ensurePickLayer() {
     if (pickLayer) return;
@@ -864,27 +868,88 @@
     pickTip.style.cssText = 'position:fixed;z-index:2147483601;pointer-events:none;display:none;' +
       'background:#101828;color:#fff;font-size:12px;padding:4px 8px;border-radius:6px;max-width:60vw;' +
       'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    // 圈选模式提示条：实时计数 + 完成按钮（可点击，不算页面元素）
+    pickBar = document.createElement('div');
+    pickBar.setAttribute('data-fw-ignore', '1');
+    pickBar.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483602;' +
+      'display:none;align-items:center;gap:12px;background:#101828;color:#fff;font-size:13px;' +
+      'padding:8px 14px;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.28);white-space:nowrap;';
+    pickBar.innerHTML = '<span>🎯 点击元素圈选 <b style="color:' + cfg.accent + '">' +
+      '<span class="fw-pb-count">0/' + MAX_PICKED + '</span></b></span>' +
+      '<span class="fw-pb-msg" style="color:#ffb84d;font-size:12px"></span>' +
+      '<button type="button" style="border:none;border-radius:6px;background:' + cfg.accent + ';color:#fff;' +
+      'font-size:12px;font-weight:600;padding:5px 12px;cursor:pointer;">✓ 完成</button>';
+    pickBar.querySelector('button').addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation(); stopPickMode();
+    });
+    pickBarCount = pickBar.querySelector('.fw-pb-count');
+    pickBarMsg = pickBar.querySelector('.fw-pb-msg');
     document.body.appendChild(pickLayer);
     document.body.appendChild(pickTip);
+    document.body.appendChild(pickBar);
   }
 
-  function stopPickMode(cancelled) {
+  function flashPickMsg(msg) {
+    if (!pickBarMsg) return;
+    pickBarMsg.textContent = msg;
+    setTimeout(function () { if (pickBarMsg) pickBarMsg.textContent = ''; }, 1400);
+  }
+
+  function updatePickBar() {
+    if (pickBarCount) pickBarCount.textContent = state.pickedElements.length + '/' + MAX_PICKED;
+  }
+
+  function inPickBar(el) {
+    return !!pickBar && (el === pickBar || pickBar.contains(el));
+  }
+
+  // 已圈选元素挂虚线常驻框（圈选期间可见，随鼠标移动刷新位置）
+  function syncPickMarks() {
+    while (pickMarks.length < state.pickedElements.length) {
+      var m = document.createElement('div');
+      m.setAttribute('data-fw-ignore', '1');
+      m.style.cssText = 'position:fixed;z-index:2147483600;pointer-events:none;display:none;' +
+        'border:2px dashed ' + cfg.accent + ';border-radius:4px;';
+      document.body.appendChild(m);
+      pickMarks.push(m);
+    }
+    updatePickMarks();
+  }
+
+  function updatePickMarks() {
+    for (var i = 0; i < pickMarks.length; i++) {
+      var m = pickMarks[i], p = state.pickedElements[i];
+      if (!p || !picking) { m.style.display = 'none'; continue; }
+      var el = null;
+      try { el = document.querySelector(p.selector); } catch (err) { /* 非法 selector */ }
+      if (!el) { m.style.display = 'none'; continue; }
+      var r = el.getBoundingClientRect();
+      m.style.display = 'block';
+      m.style.left = (r.left - 3) + 'px'; m.style.top = (r.top - 3) + 'px';
+      m.style.width = (r.width + 6) + 'px'; m.style.height = (r.height + 6) + 'px';
+    }
+  }
+
+  function stopPickMode() {
     if (!picking) return;
     picking = false;
     document.removeEventListener('mousemove', onPickMove, true);
     document.removeEventListener('click', onPickClick, true);
     document.removeEventListener('keydown', onPickKey, true);
-    if (pickLayer) { pickLayer.style.display = 'none'; pickTip.style.display = 'none'; }
+    if (pickLayer) { pickLayer.style.display = 'none'; pickTip.style.display = 'none'; pickBar.style.display = 'none'; }
+    for (var i = 0; i < pickMarks.length; i++) pickMarks[i].style.display = 'none';
     document.body.style.cursor = '';
     pickTarget = null;
-    if (!cancelled) open();  // 选中后回到面板（取消则留在页面）
+    open();  // 结束圈选回到面板（已选 chips 保留，Esc=完成不清空）
   }
 
   function onPickMove(e) {
     if (!picking) return;
     var el = document.elementFromPoint(e.clientX, e.clientY);
-    if (!el || inOurWidget(el) || el === pickLayer || el === pickTip) {
-      pickLayer.style.display = 'none'; pickTip.style.display = 'none'; pickTarget = null; return;
+    if (!el || inOurWidget(el) || el === pickLayer || el === pickTip || inPickBar(el)) {
+      pickLayer.style.display = 'none'; pickTip.style.display = 'none'; pickTarget = null;
+      updatePickMarks();
+      return;
     }
     pickTarget = el;
     var r = el.getBoundingClientRect();
@@ -893,21 +958,30 @@
     pickLayer.style.width = r.width + 'px'; pickLayer.style.height = r.height + 'px';
     var d = describeTarget(el);
     pickTip.style.display = 'block';
-    pickTip.textContent = '🎯 ' + (d.target || el.tagName.toLowerCase()) + '（点击选中 / Esc 取消）';
+    pickTip.textContent = '🎯 ' + (d.target || el.tagName.toLowerCase()) + '（点击选中' +
+      (state.pickedElements.length ? '，可连续多选' : '') + ' / Esc 完成）';
     pickTip.style.left = Math.max(8, r.left) + 'px';
     pickTip.style.top = (r.top > 30 ? r.top - 28 : r.bottom + 6) + 'px';
+    updatePickMarks();
   }
 
   function onPickClick(e) {
     if (!picking) return;
     e.preventDefault(); e.stopPropagation();
     var el = pickTarget || document.elementFromPoint(e.clientX, e.clientY);
-    if (!el || inOurWidget(el)) { stopPickMode(true); return; }
+    if (!el || inOurWidget(el) || inPickBar(el)) { stopPickMode(); return; }
+    var selector = cssPath(el);
+    if (state.pickedElements.some(function (p) { return p.selector === selector; })) {
+      flashPickMsg('该元素已圈选过'); return;
+    }
+    if (state.pickedElements.length >= MAX_PICKED) {
+      flashPickMsg('最多圈选 ' + MAX_PICKED + ' 个，点 ✓ 完成吧'); return;
+    }
     var r = el.getBoundingClientRect();
-    state.pickedElement = {
+    state.pickedElements.push({
       tag: el.tagName.toLowerCase(),
       text: textOf(el),
-      selector: cssPath(el),
+      selector: selector,
       rect: {
         x: pct(e.clientX, window.innerWidth),
         y: pct(e.clientY, window.innerHeight),
@@ -915,13 +989,15 @@
         h: pct(r.height, window.innerHeight),
       },
       pageUrl: location.pathname,
-    };
-    renderPickedChip();
-    stopPickMode(false);
+    });
+    renderPickedChips();
+    updatePickBar();
+    syncPickMarks();
+    flashPickMsg('✓ 已锚定');
   }
 
   function onPickKey(e) {
-    if (e.key === 'Escape' && picking) { e.stopPropagation(); stopPickMode(true); }
+    if (e.key === 'Escape' && picking) { e.stopPropagation(); stopPickMode(); }
   }
 
   function startPickMode() {
@@ -931,22 +1007,36 @@
     document.addEventListener('mousemove', onPickMove, true);
     document.addEventListener('click', onPickClick, true);
     document.addEventListener('keydown', onPickKey, true);
+    updatePickBar();
+    pickBar.style.display = 'flex';
+    syncPickMarks();
     close();  // 收起面板露出页面
   }
 
-  function renderPickedChip() {
+  function renderPickedChips() {
     if (!els.picked) return;
-    if (!state.pickedElement) { els.picked.style.display = 'none'; els.picked.innerHTML = ''; return; }
-    var p = state.pickedElement;
+    if (!state.pickedElements.length) { els.picked.style.display = 'none'; els.picked.innerHTML = ''; return; }
     els.picked.style.display = 'flex';
     els.picked.innerHTML = '';
-    var span = document.createElement('span');
-    span.textContent = '🎯 ' + (p.tag || '元素') + (p.text ? ' ' + p.text : '');
-    var x = document.createElement('button');
-    x.type = 'button'; x.className = 'fw-picked-x'; x.textContent = '×'; x.title = '移除';
-    x.addEventListener('click', function () { state.pickedElement = null; renderPickedChip(); });
-    els.picked.appendChild(span);
-    els.picked.appendChild(x);
+    for (var i = 0; i < state.pickedElements.length; i++) {
+      (function (idx) {
+        var p = state.pickedElements[idx];
+        var row = document.createElement('div');
+        row.className = 'fw-picked-item';
+        var num = document.createElement('span');
+        num.className = 'fw-picked-tag';
+        num.textContent = '🎯' + (idx + 1);
+        var span = document.createElement('span');
+        span.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        span.textContent = (p.tag || '元素') + (p.text ? ' ' + p.text : '');
+        span.title = p.selector || '';
+        var x = document.createElement('button');
+        x.type = 'button'; x.className = 'fw-picked-x'; x.textContent = '×'; x.title = '移除此元素';
+        x.addEventListener('click', function () { state.pickedElements.splice(idx, 1); renderPickedChips(); });
+        row.appendChild(num); row.appendChild(span); row.appendChild(x);
+        els.picked.appendChild(row);
+      })(i);
+    }
   }
 
   function applyConfig() {
@@ -1021,7 +1111,8 @@
         hostUserId: state.hostUserId,
         userSource: state.userSource || null,
         reporterRole: state.selectedRole || 'user',
-        pickedElement: state.pickedElement,
+        pickedElements: state.pickedElements.slice(),
+        pickedElement: state.pickedElements[0] || null,  // 旧字段兼容（=第一个）
         sessionId: state.sessionId,
         fingerprint: getFingerprint(),
         pageUrl: location.href.slice(0, 500),
@@ -1055,8 +1146,8 @@
       els.submit.disabled = false;
       els.textarea.value = '';
       resetBuffer();
-      state.pickedElement = null;
-      renderPickedChip();
+      state.pickedElements = [];
+      renderPickedChips();
 
       var lines = [];
       if (data.rewardPoints > 0) {
@@ -1103,7 +1194,8 @@
       // 宿主运行时注册用户提供函数：() => userId 或 () => ({id:...})，优先级高于端点与自动探测
       _userProviderFn = typeof fn === 'function' ? fn : null;
     },
-    pickElement: startPickMode,
+    pickElement: startPickMode,   // 进入连续圈选模式：点多个元素锚定，Esc/✓ 完成
+    getPickedElements: function () { return state.pickedElements.slice(); },
     setRole: function (role) {
       var ok = REPORTER_ROLES.some(function (r) { return r.value === role; });
       if (!ok) return;

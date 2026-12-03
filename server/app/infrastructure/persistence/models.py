@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import (
     Column, String, Integer, Text, JSON, DateTime, Index, ForeignKey,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import relationship
 
 from .database import Base
@@ -53,7 +54,8 @@ class WidgetFeedbackModel(Base):
     picked_element = Column(JSON, nullable=True, comment="圈选的目标元素(旧字段=第一个): {tag,text,selector,rect{x,y,w,h百分比},pageUrl}")
     picked_elements = Column(JSON, nullable=True, comment="圈选的元素数组(≤5)，元素结构同 picked_element")
     session_id = Column(String(64), nullable=True, index=True, comment="SDK页面会话ID(关联会话行为流)")
-    screenshot = Column(Text, nullable=True, comment="提交瞬间页面截图(dataURL jpeg, 测试阶段开启)")
+    screenshot = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True,
+                        comment="提交瞬间页面截图(dataURL jpeg, 测试阶段开启)")
     status = Column(String(16), default="pending_fix", index=True,
                     comment="pending_fix(待修复)/fixing(修复中)/fixed(修复完)/accepted(验收完)/wontfix/spam")
     priority = Column(String(2), default="P4", comment="优先级 P1~P4")

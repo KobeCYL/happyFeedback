@@ -134,6 +134,26 @@ def _ensure_schema() -> None:
             logger.warning(f"[schema] {table} 补列跳过：{exc}")  # 表不存在等可恢复场景
 
 
+def _upgrade_column_types() -> None:
+    """列类型升级（MySQL only）：screenshot TEXT(64KB) → MEDIUMTEXT(16MB)。
+    历史根因：整页截图 base64 >64KB 时写入报 Data too long → 提交 500。"""
+    if not IS_MYSQL:
+        return
+    try:
+        with engine.begin() as conn:
+            row = conn.execute(text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'widget_feedback' AND COLUMN_NAME = 'screenshot'"
+            )).first()
+            if row and str(row[0]).lower() == "text":
+                conn.execute(text("ALTER TABLE widget_feedback MODIFY COLUMN screenshot MEDIUMTEXT NULL COMMENT '提交瞬间页面截图(dataURL jpeg)'"))
+                from loguru import logger
+                logger.info("[schema] widget_feedback.screenshot 升级为 MEDIUMTEXT")
+    except Exception as exc:
+        from loguru import logger
+        logger.warning(f"[schema] screenshot 列升级跳过：{exc}")
+
+
 def _migrate_status_values() -> None:
     """旧状态一次性迁移到闭环状态机。幂等：迁移完成后 WHERE 命中 0 行。"""
     from loguru import logger
@@ -159,6 +179,7 @@ def init_database():
         os.makedirs(os.path.dirname(DATABASE_URL.replace("sqlite:///", "")) or ".", exist_ok=True)
     Base.metadata.create_all(engine)
     _ensure_schema()
+    _upgrade_column_types()
     _migrate_status_values()
 
 

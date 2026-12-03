@@ -746,8 +746,8 @@
     if (window.__fbHeavy) return;
     window.__fbHeavy = true;
     state.traceId = (state.sessionId || 'sess') + '-' + Date.now().toString(36);
-    loadScriptOnce(cfg.apiBase + '/widget-sdk/feedback-recorder.js').then(function () {
-      if (window.__fbRecorder && window.__fbRecorder.start) window.__fbRecorder.start();
+    loadScriptOnce(cfg.apiBase + '/widget-sdk/feedback-recorder.js?v=1.2').then(function () {
+      if (window.__fbRecorder && window.__fbRecorder.start) window.__fbRecorder.start(cfg.apiBase);
       showCaptureButton();
     });
     try {  // 页面角标：让被录制的测试同学知情（data-fw-ignore → 不入镜不上报）
@@ -1467,7 +1467,7 @@
 
   // ================== 全局 API ==================
   window.FeedbackWidget = {
-    version: '1.1.0',
+    version: '1.2.0',
     open: open,
     close: close,
     identify: function (userId) {

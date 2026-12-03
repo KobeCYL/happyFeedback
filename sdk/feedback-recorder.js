@@ -42,10 +42,11 @@
   }
 
   // ---------- 🎬 rrweb 分段环形缓冲 ----------
-  function start() {
+  function start(vendorBase) {
     if (recording) return;
     recording = true;
     startedAt = Date.now();
+    _vendorBase = vendorBase || '';
     loadRrweb().then(function () {
       if (!window.rrweb || typeof window.rrweb.record !== 'function') return;
       try {
@@ -60,15 +61,20 @@
     });
   }
 
+  var _vendorBase = '';
   function loadRrweb() {
     return new Promise(function (resolve) {
       if (window.rrweb) return resolve();
+      // vendor 域优先级：widget 显式传入(apiBase) > recorder script 所在域 > 页面域
+      var origin = _vendorBase;
+      if (!origin) {
+        try {
+          var mine = document.querySelector('script[src*="feedback-recorder"]');
+          origin = mine ? new URL(mine.src).origin : location.origin;
+        } catch (e) { origin = location.origin; }
+      }
       var s = document.createElement('script');
-      var base = (document.currentScript && document.currentScript.src || '');
-      var origin = '';
-      try { origin = new URL(base).origin; } catch (e) { origin = location.origin; }
-      if (!origin || origin === 'null') origin = location.origin;
-      s.src = origin + '/widget-sdk/vendor/rrweb/rrweb.umd.min.js';
+      s.src = origin.replace(/\/+$/, '') + '/widget-sdk/vendor/rrweb/rrweb.umd.min.js?v=2.3.1';
       s.onload = function () { resolve(); };
       s.onerror = function () { resolve(); }; // 加载失败：无录制，诊断仍可用
       document.head.appendChild(s);

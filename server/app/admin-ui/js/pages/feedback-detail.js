@@ -413,6 +413,8 @@ async function startReplay(pane, fb) {
             mousemoveWait: 30,
         });
         pane.__replayer = replayer;
+        pane.__rpFirstMs = events[0]?.timestamp || 0;
+        pane.__rpLastMs = events[events.length - 1]?.timestamp || 0;
         // 画面自适应：rrweb iframe 按宿主页面原始尺寸渲染（可能 1400+px 宽），
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。
         const fitReplay = () => {
@@ -429,46 +431,55 @@ async function startReplay(pane, fb) {
                 stage.style.height = Math.round(ih * scale) + 10 + 'px';
             } catch (e) { /* ignore */ }
         };
-        fitReplay();
+        // rrweb 异步插入 iframe，布局就绪需要等待：有尺寸前每 120ms 重试（最多 ~4s）
+        let fitTries = 0;
+        const fitWhenReady = () => {
+            if (pane.__rpFitDone) return;
+            const ifr = stage.querySelector('iframe');
+            if (!ifr || !ifr.offsetWidth) {
+                if (++fitTries < 60) setTimeout(fitWhenReady, 200);
+                return;
+            }
+            fitReplay();
+            pane.__rpFitDone = !!(stage.style.height);
+        };
+        fitWhenReady();
+        // 兜底：iframe 迟到时（懒加载/慢网），点击回放 tab 与播放时再试
+        pane.addEventListener('click', () => { if (!pane.__rpFitDone) fitWhenReady(); });
         const playBtn = pane.querySelector('.fd-rp-play');
         const seek = pane.querySelector('.fd-rp-seek');
         const timeEl = pane.querySelector('.fd-rp-time');
         const speedSel = pane.querySelector('.fd-rp-speed');
+        // 状态挂 DOM（跨作用域可靠）：play/pause/finish 只改 pane.__rpPlaying
+        pane.__rpPlaying = false;
+        const setPlaying = (p) => {
+            pane.__rpPlaying = p;
+            playBtn.textContent = p ? '⏸ 暂停' : '▶ 播放';
+        };
         playBtn.addEventListener('click', () => {
-            if (playBtn.textContent.includes('播放')) { replayer.play(seek.value === '0' ? 0 : undefined); playBtn.textContent = '⏸ 暂停'; }
-            else { replayer.pause(); playBtn.textContent = '▶ 播放'; }
-        });
-        seek.addEventListener('input', () => {
-            const total = replayer.getMirror ? 0 : 0;  // rrweb 无总时长 API → 用事件尾时间
-        });
-        const lastMs = events[events.length - 1]?.timestamp || 0;
-        const firstMs = events[0]?.timestamp || 0;
-        seek.addEventListener('change', () => {
-            const atMs = firstMs + (lastMs - firstMs) * (Number(seek.value) / 100);
-            replayer.play(Math.max(0, atMs - firstMs) + 1);
-            playBtn.textContent = '⏸ 暂停';
-        });
-        speedSel.addEventListener('change', () => { try { replayer.setSpeed(Number(speedSel.value)); } catch (e) {} });
-        replayer.on('finish', () => { playBtn.textContent = '▶ 播放'; });
-        // 进度时间：rrweb 2.x 无稳定 getCurrent* API → 用 事件首尾时间戳 + 本地时钟推算
-        let wallStart = 0, wallOffset = 0, playingNow = false;
-        const tick = setInterval(() => {
-            if (!pane.isConnected) { clearInterval(tick); return; }
-            if (playingNow && wallStart) {
-                wallOffset += (performance.now() - wallStart) * Number(speedSel.value || 1);
-                wallStart = performance.now();
-                const total = Math.max(1, lastMs - firstMs);
-                timeEl.textContent = (Math.min(wallOffset, total) / 1000).toFixed(1) + 's';
-            }
-        }, 400);
-        playBtn.addEventListener('click', () => {
-            if (playBtn.textContent.includes('播放')) {
-                wallStart = performance.now();
-                playingNow = true;
+            if (pane.__rpPlaying) {
+                try { replayer.pause(); } catch (e) {}
+                setPlaying(false);
             } else {
-                playingNow = false;
+                try { replayer.play(seek.value === '0' ? 0 : undefined); } catch (e) {}
+                setPlaying(true);
             }
         });
+        seek.addEventListener('change', () => { try { replayer.play(Number(seek.value) === 0 ? 0 : undefined); } catch (e) {} });
+        replayer.on('finish', () => setPlaying(false));
+        // 进度时间：全局唯一 tick（rrweb 2.x 用 getCurrentTime）
+        if (window.__fbReplayTick) clearInterval(window.__fbReplayTick);
+        window.__fbReplayTick = setInterval(() => {
+            const p = document.querySelector('[data-pane="replay"]');
+            if (!p || !p.isConnected) { clearInterval(window.__fbReplayTick); return; }
+            const rp = p.__replayer;
+            if (!rp || p.__rpPlaying !== true) return;
+            const total = Math.max(1, (p.__rpLastMs || 0) - (p.__rpFirstMs || 0));
+            const t = typeof rp.getCurrentTime === 'function' ? (rp.getCurrentTime() || 0) : 0;
+            const timeEl = p.querySelector('.fd-rp-time');
+            if (timeEl) timeEl.textContent = (Math.min(t, total) / 1000).toFixed(1) + 's';
+        }, 400);
+                speedSel.addEventListener('change', () => { try { replayer.setSpeed(Number(speedSel.value)); } catch (e) {} });
         seek.addEventListener('change', () => { wallOffset = 0; wallStart = playingNow ? performance.now() : 0; });
     } catch (e) {
         status.textContent = '回放不可用：' + (e.message || '加载失败');

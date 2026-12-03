@@ -118,12 +118,24 @@ async def agent_get_feedback(
     fb = session.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.id == feedback_id).first()
     if not fb:
         raise HTTPException(status_code=404, detail="Feedback not found")
+    from app.application.widget_capture_service import get_diagnostics, get_host_diagnostics
     from app.application.widget_feedback_service import get_behavior_events
+
+    diagnostics = get_diagnostics(session, feedback_id)
+    host_rows = []
+    if diagnostics:
+        from app.infrastructure.persistence.models import WidgetFeedbackDiagnosticsModel
+        drow = session.query(WidgetFeedbackDiagnosticsModel).filter(
+            WidgetFeedbackDiagnosticsModel.feedback_id == feedback_id).first()
+        if drow and drow.trace_id:
+            host_rows = get_host_diagnostics(session, fb.project_id, drow.trace_id)
 
     return {
         "data": {
             **feedback_to_dict(fb, include_trajectory=True, include_screenshot=include_screenshot),
             "behaviorEvents": get_behavior_events(session, fb),
+            "diagnostics": diagnostics,
+            "hostDiagnostics": host_rows,
         }
     }
 

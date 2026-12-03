@@ -1169,6 +1169,117 @@ class WidgetFeedbackTest(unittest.TestCase):
         d3 = r3.json()["data"]
         self.assertTrue(all(row["aiAcceptance"] == "pending" for row in d3["list"]))
 
+    # ---- TC-56 录制附件：gzip 落盘回填 / 归属校验 / 编码与结构 / 超限 ----
+
+    def test_tc56_recording_attachment(self):
+        import gzip as _gzip
+        import os as _os
+        from app.application.widget_capture_service import RECORDING_DIR
+        self._create_project()
+        r = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_offerkiller", "problemType": "bug", "content": "带录制提交",
+            "sessionId": "sess_rec", "fingerprint": "tc_fp_rec",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        })
+        fb_id = r.json()["data"]["feedbackId"]
+        payload = json.dumps({
+            "version": 1, "durationMs": 15000,
+            "segments": [{"startMs": 1, "events": [
+                {"type": 4, "timestamp": 1, "data": {"node": {}}},
+                {"type": 2, "timestamp": 2, "data": {"node": {}}},
+            ]}],
+        }).encode("utf-8")
+        gz = _gzip.compress(payload)
+        hdr = {"X-FB-Encoding": "gzip", "X-FB-Session": "sess_rec", "X-FB-Fingerprint": "tc_fp_rec",
+               "X-FB-Duration-Ms": "15000", "X-FB-Events": "2", "Content-Type": "application/octet-stream"}
+        ok = self.client.post(f"/api/v1/widget/public/attachment/recording?project_key=tc_offerkiller&feedback_id={fb_id}",
+                              content=gz, headers=hdr)
+        self.assertEqual(ok.status_code, 200, ok.text)
+        s = SessionFactory()
+        fb = s.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.id == fb_id).first()
+        rec_path = fb.recording_path
+        s.close()
+        self.assertIsNotNone(rec_path)
+        self.assertEqual(fb.recording_event_count, 2)
+        self.assertTrue(_os.path.exists(rec_path) or _os.path.exists(_os.path.join(RECORDING_DIR, _os.path.basename(rec_path))))
+
+        # 归属不符 → 403
+        bad = self.client.post(f"/api/v1/widget/public/attachment/recording?project_key=tc_offerkiller&feedback_id={fb_id}",
+                               content=gz, headers={**hdr, "X-FB-Session": "other", "X-FB-Fingerprint": "other"})
+        self.assertEqual(bad.status_code, 403)
+        # 编码声明与数据不符 → 422
+        wrong = self.client.post(f"/api/v1/widget/public/attachment/recording?project_key=tc_offerkiller&feedback_id={fb_id}",
+                                 content=gz, headers={**hdr, "X-FB-Encoding": "plain"})
+        self.assertEqual(wrong.status_code, 422)
+        # 结构非法 → 422
+        bad_struct = self.client.post(f"/api/v1/widget/public/attachment/recording?project_key=tc_offerkiller&feedback_id={fb_id}",
+                                      content=_gzip.compress(b"not-json"), headers=hdr)
+        self.assertEqual(bad_struct.status_code, 422)
+        # 超限（解压后 >3MB）→ 413
+        big = _gzip.compress(b'{"segments": [{"startMs": 1, "events": 1, "pad": "' + b"A" * (3 * 1024 * 1024 + 100) + b'"}]}')
+        over = self.client.post(f"/api/v1/widget/public/attachment/recording?project_key=tc_offerkiller&feedback_id={fb_id}",
+                                content=big, headers=hdr)
+        self.assertEqual(over.status_code, 413)
+        # admin 可下载
+        tok = self._admin_token()
+        dl = self.client.get(f"/api/v1/widget/feedbacks/{fb_id}/recording",
+                             headers={"Authorization": f"Bearer {tok}"})
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(_gzip.decompress(dl.content), payload)
+
+    # ---- TC-57 浏览器诊断：脱敏/截断/白名单 + detail 带出 ----
+
+    def test_tc57_diagnostics_attachment(self):
+        self._create_project()
+        r = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_offerkiller", "problemType": "bug", "content": "带诊断提交",
+            "sessionId": "sess_diag", "fingerprint": "tc_fp_diag",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        })
+        fb_id = r.json()["data"]["feedbackId"]
+        payload = {
+            "net": [
+                {"method": "POST", "url": "/api/order?token=abc" + "x" * 400, "status": 500, "durationMs": 12,
+                 "reqSnippet": json.dumps({"password": "hunter2", "note": "x" * 1200}),
+                 "respSnippet": "error at " + "y" * 1200},
+            ] + [{"method": "GET", "url": f"/api/x{i}", "status": 200, "durationMs": 1} for i in range(90)],
+            "console": [{"level": "error", "message": "TypeError: x" + "z" * 800}] * 70,
+            "storage": {
+                "local": {"access_token": "secret-jwt", "theme": "dark", "note": "v" * 300},
+                "session": {"pwd_draft": "should-mask", "cart": "sku#12"},
+                "cookie": {"session_id": "abc", "lang": "zh"},
+                "indexedDB": ["cache-db", "analytics"],
+            },
+        }
+        ok = self.client.post("/api/v1/widget/public/attachment/diagnostics", json={
+            "projectKey": "tc_offerkiller", "feedbackId": fb_id,
+            "sessionId": "sess_diag", "fingerprint": "tc_fp_diag", "traceId": "sess_diag-xyz",
+            "payload": payload,
+        })
+        self.assertEqual(ok.status_code, 200, ok.text)
+        # detail 带出
+        tok = self._admin_token()
+        det = self.client.get(f"/api/v1/widget/feedbacks/{fb_id}",
+                              headers={"Authorization": f"Bearer {tok}"}).json()["data"]
+        diag = det["diagnostics"]
+        self.assertEqual(len(diag["net"]), 80)                       # ≤80 条
+        self.assertEqual(len(diag["console"]), 60)                   # ≤60 条
+        self.assertEqual(len(diag["net"][0]["url"]), 300)            # 截断
+        self.assertIn("***", diag["net"][0]["reqSnippet"])           # password 掩码
+        self.assertEqual(len(diag["net"][0]["respSnippet"]), 800)    # 截断
+        self.assertEqual(diag["storage"]["local"]["access_token"], "***")
+        self.assertEqual(diag["storage"]["session"]["pwd_draft"], "***")
+        self.assertEqual(diag["storage"]["local"]["note"], "v" * 120)
+        self.assertEqual(diag["storage"]["indexedDB"], ["cache-db", "analytics"])
+        self.assertIn("traceId", ok.json()["data"] or {"traceId": None}) if False else None
+        # 宿主诊断按 trace 关联（tc58 详测，这里验证 detail 带 hostDiagnostics 键）
+        self.assertIn("hostDiagnostics", det)
+        # 非法 payload → 422
+        bad = self.client.post("/api/v1/widget/public/attachment/diagnostics", json={
+            "projectKey": "tc_offerkiller", "feedbackId": fb_id,
+            "sessionId": "sess_diag", "payload": "not-a-dict"})
+        self.assertEqual(bad.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

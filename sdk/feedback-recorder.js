@@ -1,0 +1,191 @@
+/**
+ * HappyFeedback 重度采集器（测试级专用，由 feedback-widget.js 按需懒加载）
+ *
+ * 职责：
+ *   1. 🎬 会话录制：rrweb 分段环形缓冲（每 10s 一段，最多 12 段 ≈ 120s，总字节 ≤6MB）
+ *   2. 🌐 网络诊断：请求/响应体摘要（由 widget 的 fetch/XHR 包装回调 onApi 送入）
+ *   3. 💥 console：error/warn 存档（≤60 条）
+ *   4. 💾 存储快照：localStorage/sessionStorage/cookie/IndexedDB 库名（collect 时拍一次）
+ *
+ * 隐私：密码框恒掩码（rrweb maskInputOptions.password）；存储/请求体里
+ *   password/token/secret 类键值一律 *** 掩码；仅测试级项目启用。
+ *
+ * 对外接口：window.__fbRecorder = { start, onApi, onConsole, collect }
+ */
+(function () {
+  'use strict';
+  if (window.__fbRecorder) return; // 防双载
+
+  var MAX_SEGMENTS = 12;           // 最多保留段数（每段 ~10s）
+  var SEG_MS = 10000;
+  var MAX_BYTES = 6 * 1024 * 1024; // 录制事件总字节上限（超出丢最旧段）
+  var MAX_NET = 80, NET_SNIPPET = 800;
+  var MAX_CONSOLE = 60, CONSOLE_LEN = 600;
+  var MAX_STORAGE_KEYS = 40, STORAGE_VAL = 120;
+  var SENSITIVE_RE = /(passwo?rd|passwd|pwd|token|secret|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id)/i;
+
+  var segments = [];   // [{startMs, events: []}]
+  var segBytes = 0;    // 各段字节近似合计
+  var netLog = [];
+  var consoleLog = [];
+  var startedAt = 0;
+  var recording = false;
+
+  function redact(text) {
+    if (!text) return text;
+    return String(text).replace(
+      /("(?:password|passwd|pwd|token|secret|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id)"\s*:\s*")[^"]*(")/ig,
+      '$1***$2');
+  }
+
+  // ---------- 🎬 rrweb 分段环形缓冲 ----------
+  function start() {
+    if (recording) return;
+    recording = true;
+    startedAt = Date.now();
+    loadRrweb().then(function () {
+      if (!window.rrweb || typeof window.rrweb.record !== 'function') return;
+      try {
+        window.rrweb.record({
+          emit: onEvent,
+          maskAllInputs: false,
+          maskInputOptions: { password: true },   // 密码框恒掩码
+          blockSelector: '[data-fw-ignore]',      // 反馈面板自己不入镜
+          slimDOMOptions: { script: true, comment: true }, // 裁剪噪音
+        });
+      } catch (e) { /* 录制失败不影响页面 */ }
+    });
+  }
+
+  function loadRrweb() {
+    return new Promise(function (resolve) {
+      if (window.rrweb) return resolve();
+      var s = document.createElement('script');
+      var base = (document.currentScript && document.currentScript.src || '');
+      var origin = '';
+      try { origin = new URL(base).origin; } catch (e) { origin = location.origin; }
+      if (!origin || origin === 'null') origin = location.origin;
+      s.src = origin + '/widget-sdk/vendor/rrweb/rrweb.umd.min.js';
+      s.onload = function () { resolve(); };
+      s.onerror = function () { resolve(); }; // 加载失败：无录制，诊断仍可用
+      document.head.appendChild(s);
+    });
+  }
+
+  function segBytesOf(seg) {
+    try { return JSON.stringify(seg.events).length; } catch (e) { return 0; }
+  }
+
+  function onEvent(ev) {
+    if (!recording || !ev) return;
+    var ts = ev.timestamp || Date.now();
+    var seg = segments[segments.length - 1];
+    if (!seg || ts - seg.startMs >= SEG_MS) {
+      seg = { startMs: ts, events: [] };
+      segments.push(seg);
+      segBytes += 0;
+    }
+    seg.events.push(ev);
+    segBytes += segBytesOf({ events: [ev] });
+    // 环形淘汰：段数或总字节超限 → 丢最旧段
+    while (segments.length > MAX_SEGMENTS || (segBytes > MAX_BYTES && segments.length > 1)) {
+      var dropped = segments.shift();
+      segBytes -= segBytesOf(dropped);
+    }
+  }
+
+  // ---------- 🌐 网络诊断（widget fetch/XHR 包装回调） ----------
+  function onApi(entry) {
+    if (!entry) return;
+    if (netLog.length >= MAX_NET) netLog.shift();
+    netLog.push({
+      method: String(entry.method || 'GET').slice(0, 8),
+      url: String(entry.url || '').slice(0, 300),
+      status: Number(entry.status) || 0,
+      durationMs: Number(entry.durationMs) || 0,
+      reqSnippet: redact(String(entry.reqSnippet || '')).slice(0, NET_SNIPPET) || undefined,
+      respSnippet: redact(String(entry.respSnippet || '')).slice(0, NET_SNIPPET) || undefined,
+    });
+  }
+
+  // ---------- 💥 console（widget 的 console 包装回调） ----------
+  function onConsole(level, message) {
+    if (consoleLog.length >= MAX_CONSOLE) consoleLog.shift();
+    consoleLog.push({ level: level === 'warn' ? 'warn' : 'error', message: redact(String(message || '')).slice(0, CONSOLE_LEN) });
+  }
+
+  // ---------- 💾 存储快照 ----------
+  function snapshotStorage(store) {
+    var out = {};
+    try {
+      var n = 0;
+      for (var i = 0; i < store.length && n < MAX_STORAGE_KEYS; i++) {
+        var k = store.key(i);
+        if (!k) continue;
+        var v = store.getItem(k) || '';
+        out[k] = SENSITIVE_RE.test(k) ? '***' : v.slice(0, STORAGE_VAL);
+        n++;
+      }
+    } catch (e) { /* 隐私模式等 */ }
+    return out;
+  }
+
+  function snapshotCookie() {
+    var out = {};
+    try {
+      document.cookie.split(';').slice(0, MAX_STORAGE_KEYS).forEach(function (pair) {
+        var idx = pair.indexOf('=');
+        if (idx < 0) return;
+        var k = pair.slice(0, idx).trim();
+        var v = pair.slice(idx + 1).trim();
+        if (!k) return;
+        out[k] = SENSITIVE_RE.test(k) ? '***' : v.slice(0, 80);
+      });
+    } catch (e) { /* ignore */ }
+    return out;
+  }
+
+  function snapshotIdbNames() {
+    return new Promise(function (resolve) {
+      try {
+        if (!window.indexedDB || !window.indexedDB.databases) return resolve([]);
+        window.indexedDB.databases().then(function (dbs) {
+          resolve((dbs || []).map(function (d) { return d && d.name; }).filter(Boolean).slice(0, 20));
+        }).catch(function () { resolve([]); });
+      } catch (e) { resolve([]); }
+    });
+  }
+
+  // ---------- 交付 ----------
+  function collect() {
+    var finish = null;
+    try { finish = window.__fbRecStop || null; } catch (e) { /* ignore */ }
+    return snapshotIdbNames().then(function (idbNames) {
+      var recordingPayload = null;
+      if (segments.length) {
+        recordingPayload = {
+          version: 1,
+          startedAt: startedAt,
+          durationMs: Date.now() - startedAt,
+          segments: segments.map(function (s) { return { startMs: s.startMs, events: s.events }; }),
+        };
+      }
+      return {
+        recording: recordingPayload,
+        diagnostics: {
+          version: 1,
+          net: netLog.slice(),
+          console: consoleLog.slice(),
+          storage: {
+            local: snapshotStorage((function () { try { return window.localStorage; } catch (e) { return { length: 0, key: function () { return null; }, getItem: function () { return ''; } }; } })()),
+            session: snapshotStorage((function () { try { return window.sessionStorage; } catch (e) { return { length: 0, key: function () { return null; }, getItem: function () { return ''; } }; } })()),
+            cookie: snapshotCookie(),
+            indexedDB: idbNames,
+          },
+        },
+      };
+    });
+  }
+
+  window.__fbRecorder = { start: start, onApi: onApi, onConsole: onConsole, collect: collect };
+})();

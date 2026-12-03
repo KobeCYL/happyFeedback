@@ -2,12 +2,18 @@
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import Response
 from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.application.widget_capture_service import (
+    save_diagnostics,
+    save_host_diagnostics,
+    save_recording,
+)
 from app.application.widget_feedback_service import (
     WidgetError,
     PROBLEM_TYPES,
@@ -258,3 +264,106 @@ async def pull_reward_events(
             ],
         }
     }
+
+
+# ---- 🧪 测试级重度采集附件（反馈落库后异步补传；归属校验 + 体积上限） ----
+
+def _project_or_404(session: Session, project_key: str) -> WidgetProjectModel:
+    project = session.query(WidgetProjectModel).filter(
+        WidgetProjectModel.project_key == project_key.strip()).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Unknown project key")
+    if not project.enabled:
+        raise HTTPException(status_code=403, detail="Project disabled")
+    return project
+
+
+@router.post("/attachment/recording")
+async def upload_recording_attachment(
+    request: Request,
+    project_key: str = Query(..., alias="project_key"),
+    feedback_id: str = Query(..., alias="feedback_id"),
+    session: Session = Depends(get_session),
+):
+    """会话录制（rrweb JSON，gzip/plain 二进制）。元数据走 header，归属用 session/fingerprint 校验。"""
+    project = _project_or_404(session, project_key)
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=422, detail="录制内容为空")
+    try:
+        save_recording(
+            session, project.id, feedback_id,
+            request.headers.get("x-fb-session") or None,
+            request.headers.get("x-fb-fingerprint") or None,
+            body,
+            (request.headers.get("x-fb-encoding") or "").strip().lower(),
+            int(request.headers.get("x-fb-duration-ms") or 0),
+            int(request.headers.get("x-fb-events") or 0),
+        )
+    except WidgetError as e:
+        raise _http(e)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="体积/时长元数据非法")
+    return {"data": {"saved": True}}
+
+
+class DiagnosticsUploadRequest(BaseModel):
+    projectKey: str = Field(..., description="项目标识")
+    feedbackId: str = Field(..., description="绑定的反馈ID")
+    sessionId: Optional[str] = Field(None, description="SDK 页面会话ID")
+    fingerprint: Optional[str] = Field(None, description="浏览器指纹")
+    traceId: Optional[str] = Field(None, description="本次会话追踪ID")
+    payload: Any = Field(..., description="{net[],console[],storage{}}，服务端清洗脱敏")
+
+
+@router.post("/attachment/diagnostics")
+async def upload_diagnostics_attachment(
+    body: DiagnosticsUploadRequest,
+    session: Session = Depends(get_session),
+):
+    """浏览器侧诊断（网络体摘要/console/存储快照）——清洗脱敏后入库，feedback_id 唯一。"""
+    project = _project_or_404(session, body.projectKey)
+    try:
+        row = save_diagnostics(
+            session, project.id, body.feedbackId,
+            (body.sessionId or "")[:64] or None,
+            (body.fingerprint or "")[:64] or None,
+            (body.traceId or "")[:64] or None,
+            body.payload,
+        )
+    except WidgetError as e:
+        raise _http(e)
+    return {"data": {"saved": True, "id": row.id}}
+
+
+class HostDiagnosticRow(BaseModel):
+    kind: str = Field(..., description="log/cache")
+    level: Optional[str] = Field(None, description="INFO/WARN/ERROR…")
+    source: Optional[str] = Field(None, description="来源（模块/服务名）")
+    message: Optional[str] = Field(None, description="日志正文（服务端再脱敏截断）")
+    data: Optional[dict] = Field(None, description="结构化附加（缓存键/耗时等）")
+    ts: Optional[str] = Field(None, description="宿主侧发生时间 ISO；空=服务端时间")
+
+
+class HostDiagnosticsRequest(BaseModel):
+    projectKey: str = Field(..., description="项目标识")
+    traceId: str = Field(..., description="追踪ID（与 SDK X-FB-Trace 对齐）")
+    rows: list = Field(..., description="≤2000 行")
+
+
+@router.post("/host-diagnostics")
+async def upload_host_diagnostics(
+    body: HostDiagnosticsRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+):
+    """宿主系统后端诊断上报（按 X-FB-Trace 关联；header X-Widget-Project-Secret 鉴权）。"""
+    project = _project_or_404(session, body.projectKey)
+    secret = request.headers.get("x-widget-project-secret", "")
+    if not project.reward_callback_secret or secret != project.reward_callback_secret:
+        raise HTTPException(status_code=401, detail="Invalid project secret")
+    try:
+        saved = save_host_diagnostics(session, project.id, body.traceId, body.rows)
+    except WidgetError as e:
+        raise _http(e)
+    return {"data": {"saved": saved}}

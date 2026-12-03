@@ -54,6 +54,22 @@ class AdminAPI {
         return res.json();
     }
 
+    // 二进制下载（录制文件 gzip）——不走 request（其固定 res.json()）
+    async requestBinary(url) {
+        const res = await fetch(`${API_BASE}${url}`, { headers: { Authorization: `Bearer ${this.token}` } });
+        if (res.status === 401) {
+            this.logout();
+            window.location.reload();
+            throw new Error('Unauthorized');
+        }
+        if (!res.ok) {
+            let msg = `HTTP ${res.status}`;
+            try { const d = await res.json(); msg = d.detail || msg; } catch (e) {}
+            throw new Error(msg);
+        }
+        return res.arrayBuffer();
+    }
+
     // ---- Widget ----
     getWidgetProjects() { return this.request('/widget/projects'); }
     createWidgetProject(data) { return this.request('/widget/projects', { method: 'POST', body: JSON.stringify(data) }); }
@@ -63,6 +79,7 @@ class AdminAPI {
     patchWidgetFeedback(id, data) { return this.request(`/widget/feedbacks/${id}`, { method: 'PATCH', body: JSON.stringify(data) }); }
     resendWidgetReward(id) { return this.request(`/widget/feedbacks/${id}/resend-reward`, { method: 'POST' }); }
     getWidgetStats(params = '') { return this.request(`/widget/stats${params ? '?' + params : ''}`); }
+    getWidgetRecording(id) { return this.requestBinary(`/widget/feedbacks/${id}/recording`); }
 }
 
 export const api = new AdminAPI();

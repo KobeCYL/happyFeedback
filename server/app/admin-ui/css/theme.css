@@ -363,3 +363,11 @@ tbody tr:last-child td { border-bottom: none !important; }
 .fd-report-stories { margin: 4px 0 0; padding-left: 18px; }
 .fd-report-stories li { margin: 2px 0; }
 .fd-report-at { margin-top: 6px; font-size: 11px; color: #86909c; }
+
+/* ---------------- 回放与诊断面板（P2） ---------------- */
+.fd-net-line { font-size: 12.5px; word-break: break-all; }
+.fd-st-block { margin-bottom: 10px; }
+.fd-st-kv { display: flex; gap: 10px; font-size: 12px; padding: 2px 0; border-bottom: 1px dashed #f2f3f5; align-items: baseline; }
+.fd-st-k { flex: none; min-width: 120px; max-width: 200px; color: #4e5969; font-size: 11px; word-break: break-all; }
+.fd-st-kv span { word-break: break-all; color: #1f2329; }
+.fd-replay-stage iframe { border-radius: 6px; }

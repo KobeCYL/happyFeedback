@@ -129,9 +129,13 @@ export async function showDetailModal(id, onSaved) {
 
     // ---- 左栏证据 Tab ----
     const panes = [];
+    if (fb.hasRecording) panes.push({ key: 'replay', icon: '🎬', label: '回放', html: replayPaneHtml() });
     if (fb.hasScreenshot) panes.push({ key: 'shot', icon: '📸', label: '截图', html: '<div id="wfShotBox" class="fd-pane-inner" style="text-align:center;background:#f2f3f5;border-radius:8px;padding:8px"><span style="color:#86909c;font-size:12px">截图加载中…</span></div>' });
     panes.push({ key: 'traj', icon: '🖱️', label: `轨迹(${fb.trajectory?.events?.length || 0})`, html: renderTrajectory(fb) });
+    if (fb.diagnostics?.net?.length) panes.push({ key: 'net', icon: '🌐', label: `网络(${fb.diagnostics.net.length})`, html: renderNetPane(fb.diagnostics.net) });
+    if (fb.diagnostics?.storage) panes.push({ key: 'storage', icon: '💾', label: '存储', html: renderStoragePane(fb.diagnostics.storage) });
     panes.push({ key: 'beh', icon: '📜', label: `行为流(${fb.behaviorEvents?.length || 0})`, html: renderBehavior(fb) });
+    if (fb.hostDiagnostics?.length) panes.push({ key: 'host', icon: '🖥️', label: `后端(${fb.hostDiagnostics.length})`, html: renderHostPane(fb.hostDiagnostics) });
     panes.push({ key: 'reward', icon: '💰', label: '奖励', html: renderRewardEvents(fb) });
 
     const tabsEl = bodyEl.querySelector('#fdTabs');
@@ -144,7 +148,9 @@ export async function showDetailModal(id, onSaved) {
             tabsEl.querySelectorAll('.fd-tab').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             panesEl.querySelectorAll('.fd-pane').forEach(x => x.style.display = 'none');
-            panesEl.querySelector(`[data-pane="${p.key}"]`).style.display = 'block';
+            const pane = panesEl.querySelector(`[data-pane="${p.key}"]`);
+            pane.style.display = 'block';
+            if (p.key === 'replay') startReplay(pane, fb);
         });
         tabsEl.appendChild(btn);
         const pane = document.createElement('div');
@@ -153,6 +159,7 @@ export async function showDetailModal(id, onSaved) {
         pane.style.display = i === 0 ? 'block' : 'none';
         pane.innerHTML = p.html;
         panesEl.appendChild(pane);
+        if (p.key === 'replay' && i === 0) startReplay(pane, fb);
     });
     bindClickMapToggle(panesEl);
     bindPaneActions(panesEl, fb);
@@ -335,4 +342,148 @@ function renderRewardEvents(fb) {
             <span style="font-size:12px;color:#86909c">尝试 ${ev.attempts} 次 ${ev.lastError ? '· ' + escapeHtml(truncate(ev.lastError, 60)) : ''}</span>
             ${ev.status !== 'success' ? `<button class="btn btn-secondary btn-sm fd-resend" data-id="${fb.id}">重投</button>` : ''}
         </div>`).join('') + `</div>`;
+}
+
+// ---- 🎬 回放（rrweb Replayer + 极简控制条；录制文件 gzip 拉取解压） ----
+
+function replayPaneHtml() {
+    return `
+    <div class="fd-pane-inner fd-replay">
+        <div class="fd-replay-stage" style="display:flex;justify-content:center;background:#0f172a;border-radius:8px;padding:6px;overflow:auto">
+            <div class="fd-replay-target" style="width:100%;max-width:100%"></div>
+        </div>
+        <div class="fd-replay-bar" style="display:flex;align-items:center;gap:8px;margin-top:8px">
+            <button class="btn btn-secondary btn-sm fd-rp-play">▶ 播放</button>
+            <input type="range" class="fd-rp-seek" min="0" max="100" value="0" style="flex:1">
+            <span class="fd-rp-time" style="font-size:11px;color:#86909c;font-family:monospace">0.0s</span>
+            <select class="fd-rp-speed" style="font-size:12px">
+                <option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="16">16×</option>
+            </select>
+        </div>
+        <div class="fd-rp-status" style="font-size:11px;color:#86909c;margin-top:4px">回放加载中…</div>
+    </div>`;
+}
+
+let replaySeq = 0;
+async function startReplay(pane, fb) {
+    if (pane.dataset.loaded) {  // 已初始化，仅重播
+        const rp = pane.__replayer;
+        if (rp) { try { rp.play(0); } catch (e) {} }
+        return;
+    }
+    pane.dataset.loaded = '1';
+    const seq = ++replaySeq;
+    const stage = pane.querySelector('.fd-replay-target');
+    const status = pane.querySelector('.fd-rp-status');
+    try {
+        const buf = await api.getWidgetRecording(fb.id);
+        if (seq !== replaySeq) return;  // 已切走
+        let text;
+        try {
+            const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+            text = await new Response(stream).text();
+        } catch (e) {
+            text = new TextDecoder().decode(buf);  // plain 兜底
+        }
+        const payload = JSON.parse(text);
+        const events = (payload.segments || []).flatMap(s => s.events || []);
+        if (!events.length) throw new Error('录制无事件');
+        status.textContent = `共 ${events.length} 个事件 · 覆盖 ${Math.round((payload.durationMs || 0) / 1000)}s`;
+        await loadRrwebForAdmin();
+        const replayer = new window.rrweb.Replayer(events, {
+            root: stage,
+            width: Math.min(1040, fb.viewport?.w || 1280),
+            height: Math.min(520, fb.viewport?.h || 800),
+            autoplay: false,
+            showToolbar: false,
+            mousemoveWait: 30,
+        });
+        pane.__replayer = replayer;
+        const playBtn = pane.querySelector('.fd-rp-play');
+        const seek = pane.querySelector('.fd-rp-seek');
+        const timeEl = pane.querySelector('.fd-rp-time');
+        const speedSel = pane.querySelector('.fd-rp-speed');
+        playBtn.addEventListener('click', () => {
+            if (playBtn.textContent.includes('播放')) { replayer.play(seek.value === '0' ? 0 : undefined); playBtn.textContent = '⏸ 暂停'; }
+            else { replayer.pause(); playBtn.textContent = '▶ 播放'; }
+        });
+        seek.addEventListener('input', () => {
+            const total = replayer.getMirror ? 0 : 0;  // rrweb 无总时长 API → 用事件尾时间
+        });
+        const lastMs = events[events.length - 1]?.timestamp || 0;
+        const firstMs = events[0]?.timestamp || 0;
+        seek.addEventListener('change', () => {
+            const atMs = firstMs + (lastMs - firstMs) * (Number(seek.value) / 100);
+            replayer.play(Math.max(0, atMs - firstMs) + 1);
+            playBtn.textContent = '⏸ 暂停';
+        });
+        speedSel.addEventListener('change', () => { try { replayer.setSpeed(Number(speedSel.value)); } catch (e) {} });
+        replayer.on('finish', () => { playBtn.textContent = '▶ 播放'; });
+        setInterval(() => {
+            if (pane.isConnected && pane.__replayer && pane.offsetParent) {
+                try {
+                    const t = replayer.getCurrentDelay ? replayer.getCurrentDelay() : 0;
+                    timeEl.textContent = (t / 1000).toFixed(1) + 's';
+                } catch (e) { /* ignore */ }
+            }
+        }, 500);
+    } catch (e) {
+        status.textContent = '回放不可用：' + (e.message || '加载失败');
+    }
+}
+
+function loadRrwebForAdmin() {
+    return new Promise((resolve, reject) => {
+        if (window.rrweb) return resolve();
+        const s = document.createElement('script');
+        s.src = '/widget-sdk/vendor/rrweb/rrweb.umd.min.js';
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('rrweb 加载失败'));
+        document.head.appendChild(s);
+    });
+}
+
+// ---- 🌐 网络诊断面板 ----
+function renderNetPane(net) {
+    const rows = net.map(r => `
+        <div class="wf-ev ${Number(r.status) >= 400 || Number(r.status) === 0 ? 'wf-ev-err' : ''}">
+            <span class="fd-net-line">
+                <b>${escapeHtml(r.method || 'GET')}</b> ${escapeHtml(truncate(r.url, 90))}
+                → <b>${Number(r.status) || 0}</b>（${Number(r.durationMs) || 0}ms）
+            </span>
+            ${r.reqSnippet ? `<div class="wf-snippet">REQ: ${escapeHtml(truncate(r.reqSnippet, 300))}</div>` : ''}
+            ${r.respSnippet ? `<div class="wf-snippet">RESP: ${escapeHtml(truncate(r.respSnippet, 300))}</div>` : ''}
+        </div>`).join('');
+    return `<div class="fd-pane-inner"><div class="wf-ev-list" style="max-height:420px">${rows}</div>
+        <div style="font-size:11px;color:#86909c;margin-top:6px">请求/响应体仅测试级采集，敏感字段已掩码</div></div>`;
+}
+
+// ---- 💾 存储快照面板 ----
+function renderStoragePane(storage) {
+    const block = (title, obj) => {
+        const keys = Object.keys(obj || {});
+        const rows = keys.length
+            ? keys.map(k => `<div class="fd-st-kv"><code class="fd-st-k">${escapeHtml(truncate(k, 40))}</code><span>${escapeHtml(truncate(obj[k] === '***' ? '***（敏感掩码）' : obj[k], 100))}</span></div>`).join('')
+            : '<div style="color:#86909c;font-size:12px">空</div>';
+        return `<div class="fd-st-block"><div class="wf-section-title" style="margin-top:6px">${title}（${keys.length}）</div>${rows}</div>`;
+    };
+    return `<div class="fd-pane-inner">
+        ${block('📦 localStorage', storage.local)}
+        ${block('📦 sessionStorage', storage.session)}
+        ${block('🍪 cookie', storage.cookie)}
+        ${Array.isArray(storage.indexedDB) && storage.indexedDB.length ? `<div class="wf-section-title" style="margin-top:6px">🗃️ IndexedDB 库</div><div style="font-size:12px">${escapeHtml(storage.indexedDB.join('、'))}</div>` : ''}
+    </div>`;
+}
+
+// ---- 🖥️ 宿主后端诊断面板 ----
+function renderHostPane(rows) {
+    const line = r => `
+        <div class="wf-ev ${String(r.level).toUpperCase() === 'ERROR' ? 'wf-ev-err' : ''}">
+            <span class="wf-ev-t">${escapeHtml((r.ts || '').slice(11, 19))}</span>
+            <span class="wf-ev-icon">${r.kind === 'cache' ? '🗃️' : '📝'}</span>
+            <span class="wf-ev-desc"><b>[${escapeHtml(r.level || r.kind)}]</b> ${escapeHtml(r.source || '')} ${escapeHtml(truncate(r.message || '', 200))}
+            ${r.data ? `<div class="wf-snippet">${escapeHtml(JSON.stringify(r.data).slice(0, 200))}</div>` : ''}</span>
+        </div>`;
+    return `<div class="fd-pane-inner"><div class="wf-ev-list" style="max-height:420px">${rows.map(line).join('')}</div>
+        <div style="font-size:11px;color:#86909c;margin-top:6px">来自宿主系统后端钩子（按 X-FB-Trace 关联）</div></div>`;
 }

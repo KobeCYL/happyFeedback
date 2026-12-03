@@ -49,6 +49,8 @@ services:
       - ./sdk:/app/sdk
       # 管理后台壳热更新（改壳无需重建镜像）
       - ./server/app/admin-ui:/app/app/admin-ui
+      # 测试级会话录制文件（rrweb gzip）持久化
+      - ./data/recordings:/app/data/recordings
 
 volumes:
   widget_db:

@@ -56,6 +56,7 @@
     // ---- 增强采集（默认关，测试阶段开启；服务端 config 同样下发 behaviorEnabled/screenshotEnabled）----
     behavior: attr('data-behavior', 'auto'),        // on=始终开 off=关 auto=跟随服务端 config
     screenshot: attr('data-screenshot', 'auto'),    // on/off/auto：提交瞬间自动截图（懒加载 html2canvas）
+    captureLevel: (attr('data-capture-level', 'auto') || 'auto').toLowerCase(),  // off=本页禁用重度采集；auto=跟随服务端（test 级才启用）
     defaultRole: (attr('data-default-role', 'user') || 'user').toLowerCase(),  // 默认反馈者身份 user/pm/tester
   };
   if (!cfg.projectKey) {
@@ -501,29 +502,61 @@
     } catch (e) { return String(u).slice(0, 200); }
   }
 
-  // ---- fetch 采集（含失败响应体片段；不采请求体） ----
+  // ---- fetch 采集（含失败响应体片段；不采请求体——测试级诊断模式除外，走 recorder 通道） ----
+  function sameOrigin(url) {
+    try { return new URL(url, location.href).origin === location.origin; } catch (e) { return false; }
+  }
   var origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = function (input, init) {
       var started = Date.now();
       var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
       var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var heavyArgs = null;
       if (isOwnApi(url)) return origFetch.apply(this, arguments);
-      return origFetch.apply(this, arguments).then(function (resp) {
-        var finish = function (sn) {
+      if (window.__fbHeavy) {
+        // 测试级：同源请求注入追踪头（宿主后端钩子按它关联日志）
+        if (sameOrigin(url)) {
+          heavyArgs = arguments;
+          try {
+            var h2 = new Headers((init && init.headers) || (typeof Request !== 'undefined' && input instanceof Request ? input.headers : null) || {});
+            if (!h2.has('X-FB-Trace') && state.traceId) {
+              h2.set('X-FB-Trace', state.traceId);
+              var args2 = Array.prototype.slice.call(arguments);
+              args2[1] = Object.assign({}, init || {}, { headers: h2 });
+              heavyArgs = args2;
+            }
+          } catch (e) { heavyArgs = arguments; }
+        }
+      }
+      var callArgs = heavyArgs || arguments;
+      return origFetch.apply(this, callArgs).then(function (resp) {
+        var finish = function (sn, diagSn) {
           var ev = {
             type: 'api', method: method, url: shortUrl(url),
             status: resp.status, durationMs: Date.now() - started,
           };
           if (sn) ev.respSnippet = sn;
           push(ev);
+          if (window.__fbRecorder) {
+            window.__fbRecorder.onApi({
+              method: method, url: shortUrl(url), status: resp.status,
+              durationMs: Date.now() - started,
+              reqSnippet: heavyArgs && init && typeof init.body === 'string' ? init.body.slice(0, 1000) : '',
+              respSnippet: diagSn || '',
+            });
+          }
         };
         var failed = resp.status >= 400;
         var ct = resp.headers.get('content-type') || '';
         var readable = !ct || ct.indexOf('json') >= 0 || ct.indexOf('text') >= 0;
-        if (failed && cfg.netSnippet && readable) {
+        var wantDiag = window.__fbHeavy && readable && !isOwnApi(url);
+        if ((failed && cfg.netSnippet && readable) || wantDiag) {
           return resp.clone().text().then(
-            function (t) { finish(snippet(t)); return resp; },
+            function (t) {
+              finish(snippet(t), t.slice(0, 2000));
+              return resp;
+            },
             function () { finish(undefined); return resp; }
           );
         }
@@ -534,11 +567,15 @@
           type: 'api', method: method, url: shortUrl(url),
           status: 0, durationMs: Date.now() - started,
         };
+        var errSn;
         if (cfg.netSnippet) {
-          var sn = snippet(String((err && err.message) || 'network error'));
-          if (sn) ev.respSnippet = sn;
+          errSn = snippet(String((err && err.message) || 'network error'));
+          if (errSn) ev.respSnippet = errSn;
         }
         push(ev);
+        if (window.__fbRecorder) {
+          window.__fbRecorder.onApi({ method: method, url: shortUrl(url), status: 0, durationMs: Date.now() - started, respSnippet: String((err && err.message) || 'network error').slice(0, 2000) });
+        }
         throw err;
       });
     };
@@ -552,29 +589,43 @@
     var origSend = proto.send;
     proto.open = function (method, url) {
       this.__fw = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
+      if (window.__fbHeavy && state.traceId && sameOrigin(url)) {
+        try { this.setRequestHeader('X-FB-Trace', state.traceId); } catch (e) { /* ignore */ }
+      }
       return origOpen.apply(this, arguments);
     };
     proto.send = function () {
       var xhr = this;
       if (!xhr.__fw || isOwnApi(xhr.__fw.url)) return origSend.apply(this, arguments);
       var started = Date.now();
+      var reqBody = window.__fbHeavy && typeof arguments[0] === 'string' ? arguments[0].slice(0, 1000) : '';
       xhr.addEventListener('loadend', function () {
         var info = xhr.__fw || {};
         var status = xhr.status;
         var ev = { type: 'api', method: info.method, url: shortUrl(info.url), status: status, durationMs: Date.now() - started };
         var failed = status >= 400 || status === 0;
-        if (failed && cfg.netSnippet) {
-          var ct = xhr.getResponseHeader ? (xhr.getResponseHeader('content-type') || '') : '';
+        var diagSn = '';
+        var ct = xhr.getResponseHeader ? (xhr.getResponseHeader('content-type') || '') : '';
+        var readable = !ct || ct.indexOf('json') >= 0 || ct.indexOf('text') >= 0;
+        var wantDiag = window.__fbHeavy && readable;
+        if ((failed && cfg.netSnippet) || wantDiag) {
           if (!ct || ct.indexOf('json') >= 0 || ct.indexOf('text') >= 0) {
             var body = '';
             try {
               if (!xhr.responseType || xhr.responseType === 'text') body = xhr.responseText;
             } catch (e) { /* ignore */ }
+            diagSn = (body || (status === 0 ? 'network error' : '')).slice(0, 2000);
             var sn = snippet(body || (status === 0 ? 'network error' : ''));
             if (sn) ev.respSnippet = sn;
           }
         }
         push(ev);
+        if (window.__fbRecorder) {
+          window.__fbRecorder.onApi({
+            method: info.method, url: shortUrl(info.url), status: status,
+            durationMs: Date.now() - started, reqSnippet: reqBody, respSnippet: diagSn,
+          });
+        }
       });
       return origSend.apply(this, arguments);
     };
@@ -599,18 +650,20 @@
     push({ type: 'js_error', message: String(msg).slice(0, 200), source: 'unhandledrejection' });
   });
 
-  // ---- console.error 采集（保留原行为，旁路记录） ----
+  // ---- console.error/warn 采集（保留原行为，旁路记录；warn 仅测试级诊断用） ----
   var origConsoleError = console.error;
   if (cfg.consoleError && typeof origConsoleError === 'function') {
     console.error = function () {
       try {
+        var parts = [];
+        for (var i = 0; i < arguments.length && i < 4; i++) {
+          var a = arguments[i];
+          parts.push(typeof a === 'string' ? a : (a && a.message) || safeJson(a));
+        }
+        var joined = parts.join(' | ').replace(/\s+/g, ' ');
+        if (window.__fbRecorder) window.__fbRecorder.onConsole('error', joined.slice(0, 600));
         if (errorCount < MAX_ERROR_EVENTS) {
-          var parts = [];
-          for (var i = 0; i < arguments.length && i < 4; i++) {
-            var a = arguments[i];
-            parts.push(typeof a === 'string' ? a : (a && a.message) || safeJson(a));
-          }
-          var msg = redact(parts.join(' | ').replace(/\s+/g, ' ').slice(0, 200));
+          var msg = redact(joined.slice(0, 200));
           if (msg.indexOf('FeedbackWidget') < 0) {
             errorCount++;
             var stack = '';
@@ -620,6 +673,22 @@
         }
       } catch (e) { /* ignore */ }
       return origConsoleError.apply(console, arguments);
+    };
+  }
+  var origConsoleWarn = console.warn;
+  if (cfg.consoleError && typeof origConsoleWarn === 'function') {
+    console.warn = function () {
+      try {
+        if (window.__fbRecorder) {
+          var parts = [];
+          for (var i = 0; i < arguments.length && i < 4; i++) {
+            var a = arguments[i];
+            parts.push(typeof a === 'string' ? a : (a && a.message) || safeJson(a));
+          }
+          window.__fbRecorder.onConsole('warn', parts.join(' | ').replace(/\s+/g, ' ').slice(0, 600));
+        }
+      } catch (e) { /* ignore */ }
+      return origConsoleWarn.apply(console, arguments);
     };
   }
 
@@ -632,9 +701,87 @@
       .then(function (res) {
         state.config = (res && res.data) || null;
         if (state.config && state.config.behaviorEnabled) startBehavior();
+        if (heavyOn()) startHeavy();
         if (cb) cb(state.config);
       })
       .catch(function () { if (cb) cb(null); });
+  }
+
+  // ---- 🧪 测试级重度采集（captureLevel=test 启用；data-capture-level=off 本页可关）----
+  // 含：rrweb 会话录制、网络请求/响应体摘要、console 存档、存储快照 → 提交后异步补传
+  function heavyOn() {
+    if (cfg.captureLevel === 'off') return false;
+    return !!(state.config && state.config.captureLevel === 'test');
+  }
+
+  function startHeavy() {
+    if (window.__fbHeavy) return;
+    window.__fbHeavy = true;
+    state.traceId = (state.sessionId || 'sess') + '-' + Date.now().toString(36);
+    loadScriptOnce(cfg.apiBase + '/widget-sdk/feedback-recorder.js').then(function () {
+      if (window.__fbRecorder && window.__fbRecorder.start) window.__fbRecorder.start();
+    });
+    try {  // 页面角标：让被录制的测试同学知情（data-fw-ignore → 不入镜不上报）
+      var badge = document.createElement('div');
+      badge.setAttribute('data-fw-ignore', '1');
+      badge.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:2147483599;background:#101828;color:#7dd3fc;' +
+        'font-size:11px;padding:3px 8px;border-radius:6px;opacity:.85;pointer-events:none;';
+      badge.textContent = '🧪 测试采集运行中（录制 / 接口诊断，仅用于排查）';
+      document.body.appendChild(badge);
+    } catch (e) { /* ignore */ }
+    try {
+      if (els && els.note) {
+        els.note.textContent += ' 本站点为测试级采集：操作录制与接口诊断将随反馈一并提供给处理人。';
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function gzipText(text) {
+    try {
+      if (typeof CompressionStream !== 'function') return Promise.resolve(null);
+      var cs = new CompressionStream('gzip');
+      var stream = new Blob([new TextEncoder().encode(text)]).stream().pipeThrough(cs);
+      return new Response(stream).arrayBuffer().then(function (buf) { return new Uint8Array(buf); });
+    } catch (e) { return Promise.resolve(null); }
+  }
+
+  function collectAndUpload(feedbackId) {
+    if (!window.__fbRecorder || !feedbackId) return;
+    window.__fbRecorder.collect().then(function (data) {
+      var base = {
+        projectKey: cfg.projectKey, feedbackId: feedbackId,
+        sessionId: state.sessionId, fingerprint: getFingerprint(),
+        traceId: state.traceId || null,
+      };
+      // ① 诊断（JSON 直传；失败静默——尽力而为）
+      try {
+        fetch(cfg.apiBase + '/api/v1/widget/public/attachment/diagnostics', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({}, base, { payload: data.diagnostics })), keepalive: true,
+        }).catch(function () { });
+      } catch (e) { /* ignore */ }
+      // ② 录制（gzip 优先，超限或压缩失败回退 plain；服务端 3MB 上限）
+      if (!data.recording) return;
+      var plain = JSON.stringify(data.recording);
+      var eventCount = (data.recording.segments || []).reduce(function (n, s) { return n + (s.events ? s.events.length : 0); }, 0);
+      var upload = function (encoding, body) {
+        fetch(cfg.apiBase + '/api/v1/widget/public/attachment/recording' +
+          '?project_key=' + encodeURIComponent(cfg.projectKey) + '&feedback_id=' + encodeURIComponent(feedbackId), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream', 'X-FB-Encoding': encoding,
+            'X-FB-Session': state.sessionId || '', 'X-FB-Fingerprint': getFingerprint(),
+            'X-FB-Duration-Ms': String(data.recording.durationMs || 0),
+            'X-FB-Events': String(eventCount),
+          },
+          body: body, keepalive: true,
+        }).catch(function () { });
+      };
+      gzipText(plain).then(function (gz) {
+        if (gz && gz.length <= 3 * 1024 * 1024) upload('gzip', gz);
+        else if (plain.length <= 3 * 1024 * 1024) upload('plain', plain);
+      });
+    }).catch(function () { /* ignore */ });
   }
 
   // ---- 截图（懒加载 html2canvas，加载失败静默跳过；仅测试阶段按开关启用）----
@@ -1148,6 +1295,7 @@
       resetBuffer();
       state.pickedElements = [];
       renderPickedChips();
+      if (window.__fbHeavy) { try { collectAndUpload(data.feedbackId); } catch (e) { /* ignore */ } }
 
       var lines = [];
       if (data.rewardPoints > 0) {
@@ -1180,7 +1328,7 @@
 
   // ================== 全局 API ==================
   window.FeedbackWidget = {
-    version: '1.0.0',
+    version: '1.1.0',
     open: open,
     close: close,
     identify: function (userId) {

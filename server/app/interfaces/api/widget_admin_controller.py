@@ -17,6 +17,7 @@ from app.application.widget_feedback_service import (
 from app.application.widget_reward_dispatcher import resend_failed_event
 from app.infrastructure.persistence.database import get_session
 from app.infrastructure.persistence.models import (
+    WidgetFeedbackDiagnosticsModel,
     WidgetFeedbackModel,
     WidgetProjectModel,
     WidgetRewardEventModel,
@@ -217,12 +218,24 @@ async def get_widget_feedback(
     events = session.query(WidgetRewardEventModel).filter(
         WidgetRewardEventModel.feedback_id == feedback_id
     ).all()
+    from app.application.widget_capture_service import get_diagnostics, get_host_diagnostics
     from app.application.widget_feedback_service import get_behavior_events
+
+    diagnostics = get_diagnostics(session, feedback_id)
+    trace_id = None
+    if diagnostics:
+        drow = session.query(WidgetFeedbackDiagnosticsModel).filter(
+            WidgetFeedbackDiagnosticsModel.feedback_id == feedback_id).first()
+        trace_id = drow.trace_id if drow else None
+    host_rows = get_host_diagnostics(session, fb.project_id, trace_id or fb.session_id or "") \
+        if (trace_id or fb.session_id) else []
 
     return {
         "data": {
             **feedback_to_dict(fb, include_trajectory=True, include_screenshot=include_screenshot),
             "behaviorEvents": get_behavior_events(session, fb),
+            "diagnostics": diagnostics,
+            "hostDiagnostics": host_rows,
             "rewardEvents": [
                 {
                     "eventId": ev.event_id,
@@ -235,6 +248,37 @@ async def get_widget_feedback(
             ],
         }
     }
+
+
+@router.get("/feedbacks/{feedback_id}/recording")
+async def get_widget_feedback_recording(
+    feedback_id: str,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    """会话录制文件（gzip rrweb JSON）下载（后台回放器拉取）"""
+    import os
+
+    from fastapi.responses import Response as _Response
+
+    from app.application.widget_capture_service import RECORDING_DIR
+
+    _require_super_admin(current_user)
+    fb = session.query(WidgetFeedbackModel).filter(WidgetFeedbackModel.id == feedback_id).first()
+    if not fb or not fb.recording_path:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    # 路径只允许位于 RECORDING_DIR 下（防路径穿越）
+    safe_root = os.path.abspath(RECORDING_DIR)
+    target = os.path.abspath(fb.recording_path)
+    if not target.startswith(safe_root) or not os.path.exists(target):
+        raise HTTPException(status_code=404, detail="Recording file missing")
+    with open(target, "rb") as f:
+        content = f.read()
+    return _Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{feedback_id}.rrweb.json.gz"', "X-FB-Encoding": "gzip"},
+    )
 
 
 @router.patch("/feedbacks/{feedback_id}")

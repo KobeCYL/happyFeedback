@@ -1289,6 +1289,35 @@ class WidgetFeedbackTest(unittest.TestCase):
 
     # ---- TC-58 宿主后端诊断：secret 鉴权 / 批量截断 / trace 时间线关联 ----
 
+    # ---- TC-60 SDK 版本上报：payload 带则入库，缺省为空；详情透传 ----
+
+    def test_tc60_sdk_version_reported(self):
+        self._create_project()
+        r = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_offerkiller", "problemType": "bug", "content": "带版本上报",
+            "sdkVersion": "1.2.0", "fingerprint": "tc_fp_sv",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        })
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["data"]["feedback"]["sdkVersion"], "1.2.0")
+        # 不带 sdkVersion → None（旧 SDK）
+        r2 = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_offerkiller", "problemType": "bug", "content": "旧SDK无版本",
+            "fingerprint": "tc_fp_sv2",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        })
+        self.assertIsNone(r2.json()["data"]["feedback"]["sdkVersion"])
+        # 超长截断
+        r3 = self.client.post("/api/v1/widget/public/feedback", json={
+            "projectKey": "tc_offerkiller", "problemType": "bug", "content": "超长版本",
+            "sdkVersion": "9.9.9-" + "x" * 30, "fingerprint": "tc_fp_sv3",
+            "trajectory": {"capturedWindowMs": 0, "events": []},
+        })
+        self.assertEqual(len(r3.json()["data"]["feedback"]["sdkVersion"]), 16)
+        h = {"X-Widget-Agent-Key": AGENT_KEY}
+        det = self.client.get(f"/api/v1/widget/agent/feedbacks/{r.json()['data']['feedbackId']}", headers=h)
+        self.assertEqual(det.json()["data"]["sdkVersion"], "1.2.0")
+
     def test_tc58_host_diagnostics(self):
         self._create_project()
         # 自建数据链：反馈 → 诊断（带 traceId）→ 宿主日志（同 trace）→ detail 关联

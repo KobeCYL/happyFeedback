@@ -74,6 +74,14 @@ def create_app() -> FastAPI:
     if SDK_DIRECTORY.exists():
         app.mount("/widget-sdk", StaticFiles(directory=str(SDK_DIRECTORY), html=True), name="widget-sdk")
 
+        @app.middleware("http")
+        async def sdk_no_cache(request, call_next):
+            """SDK 文件禁强缓存：发新版后宿主页面无需强刷即可拿到（revalidate 304/200）"""
+            resp = await call_next(request)
+            if request.url.path.startswith("/widget-sdk/") and request.url.path.endswith(".js"):
+                resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            return resp
+
     # 管理后台静态
     admin_dir = Path(__file__).resolve().parent / "admin-ui"
     if admin_dir.exists():

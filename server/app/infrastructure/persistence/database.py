@@ -72,6 +72,7 @@ _SCHEMA_COLUMNS = {
         "dev_acceptance": ("VARCHAR(16) NULL DEFAULT 'pending'", "TEXT NULL DEFAULT 'pending'"),
         "qa_acceptance": ("VARCHAR(16) NULL DEFAULT 'pending'", "TEXT NULL DEFAULT 'pending'"),
         "capture_level": ("VARCHAR(16) NULL DEFAULT 'user'", "TEXT NULL DEFAULT 'user'"),
+        "sdk_version": ("VARCHAR(16) NULL", "TEXT NULL"),
         "recording_path": ("VARCHAR(255) NULL", "TEXT NULL"),
         "recording_bytes": ("INT NULL", "INTEGER NULL"),
         "recording_duration_ms": ("INT NULL", "INTEGER NULL"),

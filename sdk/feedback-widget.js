@@ -824,7 +824,7 @@
       if (!data.recording) return;
       var plain = JSON.stringify(data.recording);
       var eventCount = (data.recording.segments || []).reduce(function (n, s) { return n + (s.events ? s.events.length : 0); }, 0);
-      var upload = function (encoding, body) {
+      var upload = function (encoding, body, attempt) {
         fetch(cfg.apiBase + '/api/v1/widget/public/attachment/recording' +
           '?project_key=' + encodeURIComponent(cfg.projectKey) + '&feedback_id=' + encodeURIComponent(feedbackId), {
           method: 'POST',
@@ -835,7 +835,10 @@
             'X-FB-Events': String(eventCount),
           },
           body: body, keepalive: true,
-        }).catch(function () { });
+        }).catch(function () {
+          // 尽力而为但失败重试一次（提交后异步到达，用户刷新后台才见回放的场景多为此因）
+          if (!attempt) setTimeout(function () { upload(encoding, body, 1); }, 3000);
+        });
       };
       gzipText(plain).then(function (gz) {
         if (gz && gz.length <= 3 * 1024 * 1024) upload('gzip', gz);
@@ -1391,6 +1394,7 @@
     var buildPayload = function (screenshot) {
       return {
         projectKey: cfg.projectKey,
+        sdkVersion: version,
         problemType: state.selectedType,
         content: content,
         contact: state.contact || (els.contact.value.trim() || null),

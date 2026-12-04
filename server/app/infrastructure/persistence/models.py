@@ -66,6 +66,7 @@ class WidgetFeedbackModel(Base):
     dev_acceptance = Column(String(16), default="pending", index=True, comment="开发验收: pending/passed/failed")
     qa_acceptance = Column(String(16), default="pending", index=True, comment="测试验收: pending/passed/failed")
     capture_level = Column(String(16), default="user", comment="提交时生效的采集级别(user/test)快照")
+    sdk_version = Column(String(16), nullable=True, comment="提交时的 SDK 版本（排查旧版缓存问题）")
     recording_path = Column(String(255), nullable=True, comment="会话录制文件相对路径(gzip rrweb json)")
     recording_bytes = Column(Integer, nullable=True, comment="录制文件字节数")
     recording_duration_ms = Column(Integer, nullable=True, comment="录制覆盖时长(毫秒)")

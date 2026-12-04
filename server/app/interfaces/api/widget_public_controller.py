@@ -51,6 +51,7 @@ class WidgetFeedbackSubmitRequest(BaseModel):
     reporterRole: Optional[str] = Field(None, description="反馈者角色: user/pm/tester，非法值回落 user")
     pickedElement: Optional[Any] = Field(None, description="圈选的目标元素 {tag,text,selector,rect,pageUrl}；非对象一律清洗为空（旧字段，新 SDK 请用 pickedElements）")
     pickedElements: Optional[Any] = Field(None, description="圈选的元素数组(≤5)，逐个清洗；非数组清洗为空")
+    sdkVersion: Optional[str] = Field(None, description="SDK 版本号（排查旧版缓存）")
     fingerprint: Optional[str] = Field(None, description="浏览器指纹")
     pageUrl: Optional[str] = Field(None, description="提交时页面URL")
     pageTitle: Optional[str] = Field(None, description="页面标题")

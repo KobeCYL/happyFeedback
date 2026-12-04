@@ -113,6 +113,7 @@ export async function showDetailModal(id, onSaved) {
                 <div><span class="wf-meta-k">联系</span>${escapeHtml(fb.contact || '-')}</div>
                 <div><span class="wf-meta-k">时间</span>${escapeHtml((fb.createDate || '').replace('T', ' '))}</div>
                 <div class="fd-meta-wide"><span class="wf-meta-k">页面</span>${escapeHtml(fb.pageUrl || '-')}</div>
+                <div><span class="wf-meta-k">SDK</span>${escapeHtml(fb.sdkVersion || '旧版(未上报)')}</div>
                 <div><span class="wf-meta-k">积分</span>${fb.rewardPoints > 0 ? '+' + fb.rewardPoints : '未发放'}</div>
                 <div><span class="wf-meta-k">窗口</span>${fb.viewport?.w ? fb.viewport.w + '×' + fb.viewport.h : '-'}</div>
             </div>

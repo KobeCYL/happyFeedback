@@ -39,6 +39,7 @@
     try { return new URL(script.src).origin; } catch (e) { return location.origin; }
   }
 
+  var SDK_VERSION = '1.2.1';  // 模块级：buildPayload 上报与对外 version 共用（勿在闭包外引用字面量）
   var cfg = {
     projectKey: attr('data-project-key', ''),
     apiBase: String(attr('data-api-base', '') || deriveApiBase()).replace(/\/+$/, ''),
@@ -1398,7 +1399,7 @@
     var buildPayload = function (screenshot) {
       return {
         projectKey: cfg.projectKey,
-        sdkVersion: version,
+        sdkVersion: SDK_VERSION,
         problemType: state.selectedType,
         content: content,
         contact: state.contact || (els.contact.value.trim() || null),
@@ -1475,7 +1476,7 @@
 
   // ================== 全局 API ==================
   window.FeedbackWidget = {
-    version: '1.2.1',
+    version: SDK_VERSION,
     open: open,
     close: close,
     identify: function (userId) {
@@ -1536,5 +1537,13 @@
     buildUi();
   } else if (cfg.auto) {
     document.addEventListener('DOMContentLoaded', buildUi);
+  }
+
+  // 页面加载即拉取配置（此前只在首次 open 面板时拉）：测试级项目实现"打开页面即监测"，
+  // 行为流/录制不再依赖用户点开反馈面板。
+  if (cfg.auto) {
+    var bootConfig = function () { loadConfig(function (c) { if (c) applyConfig(); }); };
+    if (document.body) bootConfig();
+    else document.addEventListener('DOMContentLoaded', bootConfig);
   }
 })();

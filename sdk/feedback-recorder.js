@@ -52,7 +52,8 @@
       try {
         window.rrweb.record({
           emit: onEvent,
-          maskAllInputs: false,
+          checkoutEveryNms: SEG_MS,               // 每 10s 强制完整快照 → 每段自含起点，
+                                                  // 环形淘汰旧段后回放仍从有效快照重建（防内容错位）
           maskInputOptions: { password: true },   // 密码框恒掩码
           blockSelector: '[data-fw-ignore]',      // 反馈面板自己不入镜
           slimDOMOptions: { script: true, comment: true }, // 裁剪噪音
@@ -88,8 +89,10 @@
   function onEvent(ev) {
     if (!recording || !ev) return;
     var ts = ev.timestamp || Date.now();
+    // FullSnapshot（type=2）必须置顶为新段起点：段边界=快照边界，淘汰后才不会错位
+    var isNewSnapshot = ev.type === 2 || ev.type === 4; // 2=FullSnapshot 4=Meta
     var seg = segments[segments.length - 1];
-    if (!seg || ts - seg.startMs >= SEG_MS) {
+    if (!seg || isNewSnapshot || ts - seg.startMs >= SEG_MS) {
       seg = { startMs: ts, events: [] };
       segments.push(seg);
       segBytes += 0;

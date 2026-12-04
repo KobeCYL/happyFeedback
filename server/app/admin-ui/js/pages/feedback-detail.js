@@ -65,6 +65,7 @@ export async function showDetailModal(id, onSaved) {
     const { overlay, close, bodyEl } = openModal({
         title: '反馈详情',
         cardClass: 'wf-detail-card',
+        mode: 'drawer-left',
         body: '<div class="loading"><div class="spinner"></div></div>',
         onClose: onSaved,
     });
@@ -94,7 +95,7 @@ export async function showDetailModal(id, onSaved) {
         </div>` : '';
 
     bodyEl.innerHTML = `
-    <div class="fd-layout">
+    <div class="fd-layout fd-drawer-layout">
         <div class="fd-evidence">
             <div class="fd-tabs" id="fdTabs"></div>
             <div class="fd-tabpanes" id="fdPanes"></div>
@@ -155,6 +156,25 @@ export async function showDetailModal(id, onSaved) {
 
     const tabsEl = bodyEl.querySelector('#fdTabs');
     const panesEl = bodyEl.querySelector('#fdPanes');
+    // ⛶ 全屏证据区：铺满整屏看细节（回放/截图必备）
+    const fsBtn = document.createElement('button');
+    fsBtn.className = 'fd-tab fd-fs-btn';
+    fsBtn.title = '证据区全屏 / 还原';
+    fsBtn.textContent = '⛶';
+    fsBtn.addEventListener('click', () => {
+        const ev = bodyEl.querySelector('.fd-evidence');
+        const fs = ev.classList.toggle('fd-fullscreen');
+        // 布局切换后多次重算 zoom（iframe 尺寸稳定需要几帧）
+        const rpPane = panesEl.querySelector('[data-pane="replay"]');
+        let tries = 0;
+        const refit = () => {
+            if (rpPane && rpPane.__fitReplay) rpPane.__fitReplay();
+            if (++tries < 8) setTimeout(refit, 220);
+        };
+        setTimeout(refit, 80);
+        fsBtn.classList.toggle('active', fs);
+    });
+    tabsEl.appendChild(fsBtn);
     panes.forEach((p, i) => {
         const btn = document.createElement('button');
         btn.className = 'fd-tab' + (i === 0 ? ' active' : '');
@@ -405,8 +425,15 @@ async function startReplay(pane, fb) {
         if (!events.length) throw new Error('录制无事件');
         status.textContent = `共 ${events.length} 个事件 · 覆盖 ${Math.round((payload.durationMs || 0) / 1000)}s`;
         await loadRrwebForAdmin();
+        // rrweb 会持续覆写 iframe 内联样式——缩放控制在它外面的专属容器上，互不干扰
+        let zoomBox = stage.querySelector('.fd-replay-zoom');
+        if (!zoomBox) {
+            zoomBox = document.createElement('div');
+            zoomBox.className = 'fd-replay-zoom';
+            stage.appendChild(zoomBox);
+        }
         const replayer = new window.rrweb.Replayer(events, {
-            root: stage,
+            root: zoomBox,
             width: Math.min(1040, fb.viewport?.w || 1280),
             height: Math.min(520, fb.viewport?.h || 800),
             autoplay: false,
@@ -420,16 +447,17 @@ async function startReplay(pane, fb) {
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。
         const fitReplay = () => {
             try {
+                const zoomBox = stage.querySelector('.fd-replay-zoom');
                 const ifr = stage.querySelector('iframe');
-                if (!ifr) return;
+                if (!zoomBox || !ifr) return;
                 const sw = stage.clientWidth || 600;
                 const iw = ifr.offsetWidth || fb.viewport?.w || 1280;
                 const ih = ifr.offsetHeight || fb.viewport?.h || 800;
                 if (!iw || !ih) return;
                 const scale = Math.min(1, sw / iw);
-                ifr.style.transform = 'scale(' + scale + ')';
-                ifr.style.transformOrigin = 'top left';
-                stage.style.height = Math.round(ih * scale) + 10 + 'px';
+                // zoom 而非 transform：zoom 参与布局（无占位黑洞），且截图/打印可见；
+                // 放在 rrweb 不会触碰的容器层，回放中不会被抹掉
+                zoomBox.style.zoom = String(scale);
             } catch (e) { /* ignore */ }
         };
         // rrweb 异步插入 iframe，布局就绪需要等待：有尺寸前每 120ms 重试（最多 ~4s）
@@ -444,6 +472,7 @@ async function startReplay(pane, fb) {
             fitReplay();
             pane.__rpFitDone = !!(stage.style.height);
         };
+        pane.__fitReplay = fitReplay;   // 全屏切换后重新按容器宽度 zoom
         fitWhenReady();
         // 兜底：iframe 迟到时（懒加载/慢网），点击回放 tab 与播放时再试
         pane.addEventListener('click', () => { if (!pane.__rpFitDone) fitWhenReady(); });
@@ -462,7 +491,14 @@ async function startReplay(pane, fb) {
                 try { replayer.pause(); } catch (e) {}
                 setPlaying(false);
             } else {
-                try { replayer.play(seek.value === '0' ? 0 : undefined); } catch (e) {}
+                // 已播到尾部（或尚未开始）→ 从头重播；中途 → 续播
+                let at = 0;
+                try { at = typeof replayer.getCurrentTime === 'function' ? replayer.getCurrentTime() : 0; } catch (e) {}
+                const span = Math.max(1, (pane.__rpLastMs || 0) - (pane.__rpFirstMs || 0));
+                const restart = at >= span - 40 || at <= 0;
+                try { replayer.play(restart ? 0 : undefined); } catch (e) {
+                    try { replayer.play(0); } catch (e2) {}
+                }
                 setPlaying(true);
             }
         });

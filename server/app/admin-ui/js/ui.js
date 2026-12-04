@@ -1,11 +1,13 @@
 // ui.js — 共享 UI 组件（modal / toast），替代散落各页的手写 overlay 与 alert()
 // 用法：import { openModal, toast } from '#ui';
 
-export function openModal({ title = '', body = '', footer = '', cardClass = '', onClose = null } = {}) {
+export function openModal({ title = '', body = '', footer = '', cardClass = '', mode = '', onClose = null } = {}) {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
+    if (mode === 'drawer-left') overlay.classList.add('drawer-left');
+    const drawerCls = mode === 'drawer-left' ? ' modal-drawer-left' : '';
     overlay.innerHTML = `
-        <div class="modal-card ${cardClass}">
+        <div class="modal-card ${cardClass}${drawerCls}">
             <div class="modal-header"><h3>${title}</h3><button class="modal-close" title="关闭">&times;</button></div>
             <div class="modal-body"></div>
             ${footer ? '<div class="modal-footer"></div>' : ''}

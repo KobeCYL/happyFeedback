@@ -237,6 +237,21 @@ th.sortable.sort-desc::after { content: '↓'; color: var(--primary); }
 .modal-close { background: none; border: none; font-size: 20px; color: var(--gray-400); padding: 4px; }
 .modal-close:hover { color: var(--gray-700); }
 .notify-modal { max-width: 620px; }
+
+/* ===== 左侧全高抽屉（反馈详情大画布）===== */
+.modal-overlay.drawer-left { justify-content: flex-start; }
+.modal-card.modal-drawer-left {
+    width: min(1150px, 96vw);
+    max-width: min(1150px, 96vw);
+    height: 100vh; max-height: 100vh;
+    border-radius: 0 16px 16px 0;
+    animation: drawerIn .28s cubic-bezier(.2,.8,.3,1);
+    display: flex; flex-direction: column;
+}
+@keyframes drawerIn { from { transform: translateX(-60px); opacity: 0; } to { transform: none; opacity: 1; } }
+.modal-card.modal-drawer-left .modal-header { flex: none; padding: 14px 22px; }
+.modal-card.modal-drawer-left .modal-body { flex: 1; min-height: 0; overflow: hidden; padding: 0 22px 18px; }
+.modal-overlay.drawer-left .modal-card { max-height: 100vh; }
 .notify-item { width: 100%; display: block; text-align: left; border: 1px solid var(--gray-200); background: #fff; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
 .notify-item.unread { border-color: #C7D2FE; background: #EEF2FF; }
 .notify-item strong { display: block; color: var(--gray-900); margin-bottom: 4px; }

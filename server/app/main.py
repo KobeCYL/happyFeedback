@@ -62,7 +62,10 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.get("server.cors_origins", ["*"]),
-        allow_credentials=False,
+        # credentials=True：跨域 sendBeacon（行为流页面隐藏上报）强制 credentials=include，
+        # 此时浏览器要求 ACAO 回显具体 Origin 且带 ACAC:true，通配 * 会被拦截。
+        # 本服务无 Cookie 会话，公开上报接口开启 credentials 无副作用。
+        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["*"],

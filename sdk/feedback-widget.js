@@ -331,7 +331,11 @@
       events: events.slice(0, 50),
     });
     try {
-      if (sync && navigator.sendBeacon) {
+      // sendBeacon 强制 credentials=include，跨域时要求服务端回显具体 Origin——
+      // 为兼容通配 CORS，仅同源时用 sendBeacon；跨域一律 fetch keepalive（same-origin 凭证）
+      var sameOrigin = true;
+      try { sameOrigin = new URL(cfg.apiBase, location.href).origin === location.origin; } catch (e) { /* ignore */ }
+      if (sync && sameOrigin && navigator.sendBeacon) {
         navigator.sendBeacon(cfg.apiBase + '/api/v1/widget/public/behavior',
           new Blob([payload], { type: 'application/json' }));
       } else {
@@ -1471,7 +1475,7 @@
 
   // ================== 全局 API ==================
   window.FeedbackWidget = {
-    version: '1.2.0',
+    version: '1.2.1',
     open: open,
     close: close,
     identify: function (userId) {

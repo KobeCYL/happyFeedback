@@ -251,7 +251,7 @@ th.sortable.sort-desc::after { content: '↓'; color: var(--primary); }
 }
 @keyframes drawerIn { from { transform: translateX(-60px); opacity: 0; } to { transform: none; opacity: 1; } }
 .modal-card.modal-drawer-left .modal-header { flex: none; padding: 14px 22px; }
-.modal-card.modal-drawer-left .modal-body { flex: 1; min-height: 0; overflow: hidden; padding: 0 22px 18px; }
+.modal-card.modal-drawer-left .modal-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 22px 18px; }
 .modal-overlay.drawer-left .modal-card { max-height: 100vh; }
 .fd-drawer-handle {
     position: absolute; top: 0; right: 0; width: 10px; height: 100%;

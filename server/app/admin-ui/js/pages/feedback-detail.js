@@ -544,8 +544,7 @@ async function startReplay(pane, fb) {
             const timeEl = p.querySelector('.fd-rp-time');
             if (timeEl) timeEl.textContent = (Math.min(t, total) / 1000).toFixed(1) + 's';
         }, 400);
-                speedSel.addEventListener('change', () => { try { replayer.setSpeed(Number(speedSel.value)); } catch (e) {} });
-        seek.addEventListener('change', () => { wallOffset = 0; wallStart = playingNow ? performance.now() : 0; });
+        speedSel.addEventListener('change', () => { try { replayer.setSpeed(Number(speedSel.value)); } catch (e) {} });
     } catch (e) {
         status.textContent = '回放不可用：' + (e.message || '加载失败');
     }

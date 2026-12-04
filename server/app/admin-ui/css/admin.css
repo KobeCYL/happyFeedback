@@ -241,8 +241,9 @@ th.sortable.sort-desc::after { content: '↓'; color: var(--primary); }
 /* ===== 左侧全高抽屉（反馈详情大画布）===== */
 .modal-overlay.drawer-left { justify-content: flex-start; }
 .modal-card.modal-drawer-left {
-    width: min(1150px, 96vw);
-    max-width: min(1150px, 96vw);
+    overflow: hidden;   /* 抽屉内滚动由 modal-body 承担；裁剪会吞掉越界的拖拽手柄 */
+    width: min(1250px, 96vw);
+    max-width: none;
     height: 100vh; max-height: 100vh;
     border-radius: 0 16px 16px 0;
     animation: drawerIn .28s cubic-bezier(.2,.8,.3,1);
@@ -252,6 +253,15 @@ th.sortable.sort-desc::after { content: '↓'; color: var(--primary); }
 .modal-card.modal-drawer-left .modal-header { flex: none; padding: 14px 22px; }
 .modal-card.modal-drawer-left .modal-body { flex: 1; min-height: 0; overflow: hidden; padding: 0 22px 18px; }
 .modal-overlay.drawer-left .modal-card { max-height: 100vh; }
+.fd-drawer-handle {
+    position: absolute; top: 0; right: 0; width: 10px; height: 100%;
+    cursor: col-resize; z-index: 5;
+}
+.fd-drawer-handle::after {
+    content: ''; position: absolute; top: 0; right: 3px; width: 4px; height: 100%;
+    background: transparent; transition: background .15s;
+}
+.fd-drawer-handle:hover::after { background: var(--brand, #5b6cff); }
 .notify-item { width: 100%; display: block; text-align: left; border: 1px solid var(--gray-200); background: #fff; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
 .notify-item.unread { border-color: #C7D2FE; background: #EEF2FF; }
 .notify-item strong { display: block; color: var(--gray-900); margin-bottom: 4px; }

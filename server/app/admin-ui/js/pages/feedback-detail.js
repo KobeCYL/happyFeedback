@@ -69,6 +69,34 @@ export async function showDetailModal(id, onSaved) {
         body: '<div class="loading"><div class="spinner"></div></div>',
         onClose: onSaved,
     });
+    // 抽屉宽度可拖拽拉伸（记忆上次宽度；范围 600 ~ 视口-360）
+    const cardEl = overlay.querySelector('.modal-card');
+    const savedW = parseInt(localStorage.getItem('fb_drawer_w') || '0', 10);
+    if (savedW >= 600) cardEl.style.width = Math.min(savedW, window.innerWidth - 360) + 'px';
+    const handle = document.createElement('div');
+    handle.className = 'fd-drawer-handle';
+    handle.title = '拖拽调整宽度';
+    cardEl.appendChild(handle);
+    handle.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = cardEl.getBoundingClientRect().width;
+        const onMove = (ev) => {
+            const w = Math.min(window.innerWidth - 360, Math.max(600, startW + (ev.clientX - startX)));
+            cardEl.style.width = w + 'px';
+        };
+        const onUp = () => {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            localStorage.setItem('fb_drawer_w', String(Math.round(cardEl.getBoundingClientRect().width)));
+            if (panesEl) {
+                const rp = panesEl.querySelector('[data-pane="replay"]');
+                if (rp && rp.__fitReplay) rp.__fitReplay();
+            }
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+    });
 
     let fb;
     try {

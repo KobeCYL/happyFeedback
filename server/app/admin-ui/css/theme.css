@@ -343,7 +343,7 @@ tbody tr:last-child td { border-bottom: none !important; }
 }
 
 /* ---------------- 详情抽屉（左侧全高大画布） ---------------- */
-.fd-layout.fd-drawer-layout { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 20px; align-items: start; height: 100%; }
+.fd-layout.fd-drawer-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; height: 100%; }
 @media (max-width: 1100px) { .fd-layout.fd-drawer-layout { grid-template-columns: 1fr; } }
 .fd-drawer-layout .fd-evidence { display: flex; flex-direction: column; min-width: 0; height: 100%; }
 .fd-drawer-layout .fd-tabpanes { flex: 1; min-height: 0; max-height: none; overflow: auto; }

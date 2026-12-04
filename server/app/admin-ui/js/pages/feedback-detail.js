@@ -173,7 +173,11 @@ export async function showDetailModal(id, onSaved) {
 
     // ---- 左栏证据 Tab ----
     const panes = [];
-    if (fb.hasRecording) panes.push({ key: 'replay', icon: '🎬', label: '回放', html: replayPaneHtml() });
+    if (fb.hasRecording) {
+        const oldVer = (fb.recordingVersion || '1') !== '2';
+        const tip = oldVer ? '<div class="fd-rec-warning">⚠️ 此录制来自旧版采集（分段未对齐，画面可能整体错位）。新提交的反馈回放已修复。</div>' : '';
+        panes.push({ key: 'replay', icon: '🎬', label: '回放', html: tip + replayPaneHtml() });
+    }
     if (fb.hasScreenshot) panes.push({ key: 'shot', icon: '📸', label: '截图', html: '<div id="wfShotBox" class="fd-pane-inner" style="text-align:center;background:#f2f3f5;border-radius:8px;padding:8px"><span style="color:#86909c;font-size:12px">截图加载中…</span></div>' });
     panes.push({ key: 'traj', icon: '🖱️', label: `轨迹(${fb.trajectory?.events?.length || 0})`, html: renderTrajectory(fb) });
     if (fb.diagnostics?.net?.length) panes.push({ key: 'net', icon: '🌐', label: `网络(${fb.diagnostics.net.length})`, html: renderNetPane(fb.diagnostics.net) });
@@ -453,15 +457,10 @@ async function startReplay(pane, fb) {
         if (!events.length) throw new Error('录制无事件');
         status.textContent = `共 ${events.length} 个事件 · 覆盖 ${Math.round((payload.durationMs || 0) / 1000)}s`;
         await loadRrwebForAdmin();
-        // rrweb 会持续覆写 iframe 内联样式——缩放控制在它外面的专属容器上，互不干扰
-        let zoomBox = stage.querySelector('.fd-replay-zoom');
-        if (!zoomBox) {
-            zoomBox = document.createElement('div');
-            zoomBox.className = 'fd-replay-zoom';
-            stage.appendChild(zoomBox);
-        }
+        // root: stage = rrweb「直接重建 DOM」模式（验证过播放/渲染正常）；
+        // 重建 DOM 插在 stage 内、modal 关闭时随 DOM 移除，不影响 admin 其他区域。
         const replayer = new window.rrweb.Replayer(events, {
-            root: zoomBox,
+            root: stage,
             width: Math.min(1040, fb.viewport?.w || 1280),
             height: Math.min(520, fb.viewport?.h || 800),
             autoplay: false,
@@ -475,17 +474,11 @@ async function startReplay(pane, fb) {
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。
         const fitReplay = () => {
             try {
-                const zoomBox = stage.querySelector('.fd-replay-zoom');
-                const ifr = stage.querySelector('iframe');
-                if (!zoomBox || !ifr) return;
                 const sw = stage.clientWidth || 600;
-                const iw = ifr.offsetWidth || fb.viewport?.w || 1280;
-                const ih = ifr.offsetHeight || fb.viewport?.h || 800;
-                if (!iw || !ih) return;
-                const scale = Math.min(1, sw / iw);
-                // zoom 而非 transform：zoom 参与布局（无占位黑洞），且截图/打印可见；
-                // 放在 rrweb 不会触碰的容器层，回放中不会被抹掉
-                zoomBox.style.zoom = String(scale);
+                const iw = fb.viewport?.w || 1280;
+                if (!iw || !sw) return;
+                // zoom 参与布局且 rrweb 不触碰 stage 自身样式，播放中不被抹掉
+                stage.style.zoom = String(Math.min(1.2, sw / iw));
             } catch (e) { /* ignore */ }
         };
         // rrweb 异步插入 iframe，布局就绪需要等待：有尺寸前每 120ms 重试（最多 ~4s）

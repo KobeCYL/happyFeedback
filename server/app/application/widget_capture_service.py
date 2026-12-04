@@ -96,6 +96,7 @@ def save_recording(
             raise ValueError
     except (ValueError, UnicodeDecodeError):
         raise WidgetError(422, "录制结构非法（需 {segments:[{startMs,events:[…]}]}）")
+    rec_version = str(payload.get("version") or 1)[:8]
 
     dir_path = os.path.join(RECORDING_DIR, project_id)
     os.makedirs(dir_path, exist_ok=True)
@@ -107,6 +108,7 @@ def save_recording(
     fb.recording_bytes = len(data)
     fb.recording_duration_ms = max(0, min(int(duration_ms or 0), 24 * 3600 * 1000))
     fb.recording_event_count = max(0, min(int(event_count or 0), 1_000_000))
+    fb.recording_version = rec_version
     session.commit()
     return fb
 

@@ -77,6 +77,7 @@ _SCHEMA_COLUMNS = {
         "recording_bytes": ("INT NULL", "INTEGER NULL"),
         "recording_duration_ms": ("INT NULL", "INTEGER NULL"),
         "recording_event_count": ("INT NULL", "INTEGER NULL"),
+        "recording_version": ("VARCHAR(8) NULL", "TEXT NULL"),
         "fixed_at": ("DATETIME NULL", "DATETIME NULL"),
         "accepted_at": ("DATETIME NULL", "DATETIME NULL"),
     },

@@ -71,6 +71,7 @@ class WidgetFeedbackModel(Base):
     recording_bytes = Column(Integer, nullable=True, comment="录制文件字节数")
     recording_duration_ms = Column(Integer, nullable=True, comment="录制覆盖时长(毫秒)")
     recording_event_count = Column(Integer, nullable=True, comment="录制事件条数")
+    recording_version = Column(String(8), nullable=True, comment="录制格式版本（v2=快照对齐分段）")
     fixed_at = Column(DateTime, nullable=True, comment="进入修复完的时间")
     accepted_at = Column(DateTime, nullable=True, comment="进入验收完的时间")
     answer_text = Column(Text, nullable=True, comment="咨询类 RAGFlow 回答存档")

@@ -90,9 +90,8 @@
     if (!recording || !ev) return;
     var ts = ev.timestamp || Date.now();
     // FullSnapshot（type=2）必须置顶为新段起点：段边界=快照边界，淘汰后才不会错位
-    var isNewSnapshot = ev.type === 2 || ev.type === 4; // 2=FullSnapshot 4=Meta
     var seg = segments[segments.length - 1];
-    if (!seg || isNewSnapshot || ts - seg.startMs >= SEG_MS) {
+    if (!seg || ev.type === 2 || ts - seg.startMs >= SEG_MS) {
       seg = { startMs: ts, events: [] };
       segments.push(seg);
       segBytes += 0;
@@ -206,7 +205,7 @@
       var recordingPayload = null;
       if (useSegments.length) {
         recordingPayload = {
-          version: 1,
+          version: 2,   // v2=快照对齐分段（v1 旧数据分段可能错位）
           startedAt: (frozenMeta && frozenMeta.startMs) || startedAt,
           manual: !!frozenSegments,
           durationMs: duration,

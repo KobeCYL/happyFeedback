@@ -356,7 +356,7 @@ def create_reward_event(
 
 _PICKED_TEXT_KEYS = ("tag", "text", "selector", "pageUrl")
 _PICKED_TEXT_LIMITS = {"tag": 32, "text": 80, "selector": 512, "pageUrl": 512}
-MAX_PICKED_ELEMENTS = 5  # 单条反馈最多圈选元素数（SDK 同步限制）
+MAX_PICKED_ELEMENTS = 10  # 单条反馈最多圈选元素数（SDK 同步限制）
 
 
 def _sanitize_picked_element(el: Any) -> Optional[Dict[str, Any]]:

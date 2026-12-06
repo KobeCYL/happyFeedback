@@ -1147,7 +1147,7 @@
   // ================== 🎯 元素圈选（连续多选：点击锚定多个元素，Esc/✓ 完成） ==================
   var pickLayer = null, pickTip = null, pickTarget = null, picking = false;
   var pickBar = null, pickBarCount = null, pickBarMsg = null, pickMarks = [];
-  var MAX_PICKED = 5;  // 单条反馈最多圈选数（与服务端 MAX_PICKED_ELEMENTS 一致）
+  var MAX_PICKED = 10; // 单条反馈最多圈选数（与服务端 MAX_PICKED_ELEMENTS 一致）
 
   function ensurePickLayer() {
     if (pickLayer) return;

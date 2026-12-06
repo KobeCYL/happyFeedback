@@ -932,7 +932,7 @@ class WidgetFeedbackTest(unittest.TestCase):
              "rect": {"x": "javascript:alert(1)", "y": "5.0%", "w": "40.0%", "h": "12.0%"}, "pageUrl": "/demo"},
         ] + [
             {"tag": "span", "text": f" filler{i}", "selector": f"span.f{i}",
-             "rect": {"x": "1.0%", "y": "1.0%", "w": "2.0%", "h": "1.0%"}} for i in range(4)  # 共 7 个 → 截断到 5
+             "rect": {"x": "1.0%", "y": "1.0%", "w": "2.0%", "h": "1.0%"}} for i in range(7)  # 共 10 个 → 触发截断
         ]
         r = self.client.post("/api/v1/widget/public/feedback", json={
             "projectKey": "tc_offerkiller", "problemType": "bug",
@@ -944,7 +944,7 @@ class WidgetFeedbackTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         fb = r.json()["data"]["feedback"]
         pe_list = fb["pickedElements"]
-        self.assertEqual(len(pe_list), 5)                       # 上限 5 截断
+        self.assertEqual(len(pe_list), 10)                      # 上限 10 截断
         self.assertEqual(fb["pickedElement"]["selector"], "button#startBtn")  # 旧字段=第一个
         self.assertNotIn("onclick", pe_list[1])                 # 白名单外字段丢弃
         self.assertNotIn("x", pe_list[2]["rect"])               # 非法 rect 值整键丢弃
@@ -954,7 +954,7 @@ class WidgetFeedbackTest(unittest.TestCase):
                               headers={"X-Widget-Agent-Key": AGENT_KEY})
         d_list = det.json()["data"]["pickedElements"]
         self.assertEqual([e["selector"] for e in d_list],
-                         ["button#startBtn", "input#name", "div.card", "span.f0", "span.f1"])
+                         ["button#startBtn", "input#name", "div.card", "span.f0", "span.f1", "span.f2", "span.f3", "span.f4", "span.f5", "span.f6"])
 
         # 旧 SDK 只发单个 pickedElement → 服务端归一成数组
         r2 = self.client.post("/api/v1/widget/public/feedback", json={

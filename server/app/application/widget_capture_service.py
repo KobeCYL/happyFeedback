@@ -78,6 +78,8 @@ def save_recording(
     fb = _get_own_feedback(session, project_id, feedback_id, session_id, fingerprint)
     if len(data) > MAX_RECORDING_BYTES:
         raise WidgetError(413, "录制体积超限(>3MB)")
+    import logging as _lg
+    _lg.getLogger("app").info(f"[upload-diag] fb.session={fb.session_id} fb.fp={fb.fingerprint} recv.session={session_id} recv.fp={fingerprint}")
     if encoding == "gzip":
         try:
             plain = _gzip.decompress(data)

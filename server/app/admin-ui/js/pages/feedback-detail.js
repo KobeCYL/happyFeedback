@@ -529,6 +529,26 @@ async function startReplay(pane, fb) {
             pane.__rpPlaying = p;
             playBtn.textContent = p ? '⏸ 暂停' : '▶ 播放';
         };
+        // 回放画面圈选元素红框标注（rect 百分比 → wrapper 内 absolute 自动跟随缩放）
+        try {
+            const wrap = pane.querySelector('.replayer-wrapper');
+            const list = fb.pickedElements && fb.pickedElements.length ? fb.pickedElements
+              : (fb.pickedElement ? [fb.pickedElement] : []);
+            list.forEach((p, i) => {
+                if (!p.rect || !p.rect.w) return;
+                const box = document.createElement('div');
+                box.style.cssText = 'position:absolute;pointer-events:none;z-index:50;' +
+                  'left:' + (p.rect.x || '0%') + ';top:' + (p.rect.y || '0%') + ';' +
+                  'width:' + (p.rect.w || '5%') + ';height:' + (p.rect.h || '3%') + ';' +
+                  'border:2px solid #d92d20;border-radius:3px;box-sizing:border-box;';
+                const tag = document.createElement('div');
+                tag.style.cssText = 'position:absolute;top:-16px;left:-1px;background:#d92d20;color:#fff;' +
+                  'font:bold 11px/16px sans-serif;padding:0 5px;border-radius:3px;white-space:nowrap;';
+                tag.textContent = '🎯' + (i + 1) + ' ' + (p.tag || '');
+                box.appendChild(tag);
+                wrap.appendChild(box);
+            });
+        } catch (e) { /* ignore */ }
         playBtn.addEventListener('click', () => {
             if (pane.__rpPlaying) {
                 try { replayer.pause(); } catch (e) {}

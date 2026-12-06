@@ -54,6 +54,7 @@
           emit: onEvent,
           checkoutEveryNms: SEG_MS,               // 每 10s 强制完整快照 → 每段自含起点，
                                                   // 环形淘汰旧段后回放仍从有效快照重建（防内容错位）
+          sampling: { mousemove: 300, scroll: 150 }, // 鼠标轨迹 300ms 采样 + 滚动采样（回放可见鼠标移动）
           maskInputOptions: { password: true },   // 密码框恒掩码
           blockSelector: '[data-fw-ignore]',      // 反馈面板自己不入镜
           slimDOMOptions: { script: true, comment: true }, // 裁剪噪音

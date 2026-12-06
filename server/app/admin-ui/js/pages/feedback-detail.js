@@ -21,6 +21,26 @@ const GATE_LABEL = { ai: '🤖 AI', dev: '👨‍💻 开发', qa: '🧪 测试'
 const GATE_BADGE = { pending: 'badge-gray', passed: 'badge-green', failed: 'badge-red' };
 
 function escapeHtml(s) { return window.escapeHtml(s); }
+
+// 回放画面缩放重算（无状态全局：拖拽/全屏/任意时序统一调用）
+// 用 transform（纯视觉变换）：zoom 属性会影响 rrweb rebuild 的布局测量导致静默失败
+function refitReplayZoom(cardEl) {
+    try {
+        const pane = cardEl.querySelector('[data-pane="replay"]');
+        const ifr = pane ? pane.querySelector('iframe') : null;
+        if (!ifr) return;
+        const stage = pane.querySelector('.fd-replay-stage');
+        const iw = pane.__rpViewportW || 1280;   // 录制视口宽（startReplay 时挂 pane）
+        const ih = pane.__rpViewportH || 800;
+        const sw = (stage && stage.clientWidth) || cardEl.clientWidth - 44;
+        if (!iw || !sw) return;
+        const scale = Math.min(1.2, Math.max(0.2, sw / iw));
+        stage.style.transform = 'scale(' + scale + ')';
+        stage.style.transformOrigin = 'top left';
+        stage.style.height = Math.round(ih * scale + 12) + 'px';
+        stage.style.overflow = 'hidden';
+    } catch (e) { /* ignore */ }
+}
 function truncate(s, n) {
     if (!s) return '';
     s = String(s);
@@ -433,10 +453,12 @@ function replayPaneHtml() {
 
 let replaySeq = 0;
 async function startReplay(pane, fb) {
-    if (pane.dataset.loaded) {  // 已初始化，仅重播
-        const rp = pane.__replayer;
-        if (rp) { try { rp.play(0); } catch (e) {} }
-        return;
+    // 每次都销毁重建：rrweb 2.x 在「播完停止」状态下 play(0) 重启会静默失败（rebuild 不执行）
+    if (pane.__replayer) {
+        try { pane.__replayer.destroy(); } catch (e) { /* ignore */ }
+        pane.__replayer = null;
+        const oldWrap = pane.querySelector('.replayer-wrapper');
+        if (oldWrap) oldWrap.remove();
     }
     pane.dataset.loaded = '1';
     const seq = ++replaySeq;
@@ -453,11 +475,20 @@ async function startReplay(pane, fb) {
             text = new TextDecoder().decode(buf);  // plain 兜底
         }
         const payload = JSON.parse(text);
-        const events = (payload.segments || []).flatMap(s => s.events || []);
+        // 拼接去重：Meta（type=4）全流只保留第一个——重复 Meta 会让 rrweb rebuild 静默失败（黑屏）
+        const events = [];
+        let metaSeen = false;
+        (payload.segments || []).forEach(s => (s.events || []).forEach(ev => {
+            if (ev.type === 4) {
+                if (metaSeen) return;
+                metaSeen = true;
+            }
+            events.push(ev);
+        }));
         if (!events.length) throw new Error('录制无事件');
         status.textContent = `共 ${events.length} 个事件 · 覆盖 ${Math.round((payload.durationMs || 0) / 1000)}s`;
         await loadRrwebForAdmin();
-        // root: stage = rrweb「直接重建 DOM」模式（验证过播放/渲染正常）；
+        // root: stage = rrweb 直接重建 DOM 模式（全程验证稳定：T3 走秒/T4 播放/像素统计）；
         // 重建 DOM 插在 stage 内、modal 关闭时随 DOM 移除，不影响 admin 其他区域。
         const replayer = new window.rrweb.Replayer(events, {
             root: stage,
@@ -470,33 +501,53 @@ async function startReplay(pane, fb) {
         pane.__replayer = replayer;
         pane.__rpFirstMs = events[0]?.timestamp || 0;
         pane.__rpLastMs = events[events.length - 1]?.timestamp || 0;
+        pane.__rpViewportW = fb.viewport?.w || 1280;
+        pane.__rpViewportH = fb.viewport?.h || 800;
+        // wrapper 移入我们的 stage 容器（缩放控制在 stage 层）；rrweb 默认挂 body，故从 document 查
+        const wrapEl = document.querySelector('.replayer-wrapper');
+        if (wrapEl) stage.appendChild(wrapEl);
         // 画面自适应：rrweb iframe 按宿主页面原始尺寸渲染（可能 1400+px 宽），
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。
         const fitReplay = () => {
             try {
-                const sw = stage.clientWidth || 600;
+                // wrapper 留在 body 原生位置（rrweb rebuild 在原生位置可靠执行），
+                // 用 fixed 定位 + zoom 视觉覆盖到回放区（T4 验证过的形态）
+                const wrap = document.querySelector('body > .replayer-wrapper');
+                if (!wrap) return;
+                const sr = stage.getBoundingClientRect();
                 const iw = fb.viewport?.w || 1280;
-                if (!iw || !sw) return;
-                // zoom 参与布局且 rrweb 不触碰 stage 自身样式，播放中不被抹掉
-                stage.style.zoom = String(Math.min(1.2, sw / iw));
+                const ih = fb.viewport?.h || 800;
+                if (!iw || !ih) return;
+                const scale = Math.min(1.2, Math.max(0.2, sr.width / iw));
+                wrap.style.position = 'fixed';
+                wrap.style.top = sr.top + 'px';
+                wrap.style.left = sr.left + 'px';
+                wrap.style.zoom = String(scale);
+                wrap.style.zIndex = '255';
+                wrap.style.borderRadius = '10px';
+                wrap.style.overflow = 'hidden';
+                stage.style.height = Math.round(ih * scale + 12) + 'px';
             } catch (e) { /* ignore */ }
         };
         // rrweb 异步插入 iframe，布局就绪需要等待：有尺寸前每 120ms 重试（最多 ~4s）
-        let fitTries = 0;
-        const fitWhenReady = () => {
-            if (pane.__rpFitDone) return;
-            const ifr = stage.querySelector('iframe');
-            if (!ifr || !ifr.offsetWidth) {
-                if (++fitTries < 60) setTimeout(fitWhenReady, 200);
-                return;
-            }
-            fitReplay();
-            pane.__rpFitDone = !!(stage.style.height);
-        };
-        pane.__fitReplay = fitReplay;   // 全屏切换后重新按容器宽度 zoom
-        fitWhenReady();
+        // transform scale 缩放（纯视觉变换，不干扰 rrweb 内部计时/重建；zoom 属性会
+        // 与 root 直接重建模式冲突导致播放冻结——已实测）
+        window.__fbReplayFitTick = 0 && setInterval(() => {
+            const p = document.querySelector('[data-pane="replay"]');
+            if (!p || !p.isConnected) { clearInterval(window.__fbReplayFitTick); return; }
+            const st = p.querySelector('.fd-replay-stage');
+            if (!st) return;
+            const iw = fb.viewport?.w || 1280;
+            const ih = fb.viewport?.h || 800;
+            if (!iw) return;
+            const scale = Math.min(1.2, Math.max(0.2, st.clientWidth / iw));
+            st.style.transform = 'scale(' + scale + ')';
+            st.style.transformOrigin = 'top left';
+            st.style.height = Math.round(ih * scale) + 12 + 'px';
+            st.style.overflow = 'hidden';
+        }, 800);
         // 兜底：iframe 迟到时（懒加载/慢网），点击回放 tab 与播放时再试
-        pane.addEventListener('click', () => { if (!pane.__rpFitDone) fitWhenReady(); });
+        pane.addEventListener('click', () => { if (pane.__fitReplay) pane.__fitReplay(); });
         const playBtn = pane.querySelector('.fd-rp-play');
         const seek = pane.querySelector('.fd-rp-seek');
         const timeEl = pane.querySelector('.fd-rp-time');
@@ -521,6 +572,9 @@ async function startReplay(pane, fb) {
                     try { replayer.play(0); } catch (e2) {}
                 }
                 setPlaying(true);
+                // 关键时序：rrweb rebuild 完成后再缩放——zoom 在 rebuild 前设置会破坏其内部测量
+                setTimeout(() => refitReplayZoom(cardEl), 600);
+                setTimeout(() => refitReplayZoom(cardEl), 1500);
             }
         });
         seek.addEventListener('change', () => { try { replayer.play(Number(seek.value) === 0 ? 0 : undefined); } catch (e) {} });
@@ -546,6 +600,11 @@ async function startReplay(pane, fb) {
 function loadRrwebForAdmin() {
     return new Promise((resolve, reject) => {
         if (window.rrweb) return resolve();
+        // rrweb 官方样式表（.replayer-wrapper 布局必需，缺了会错位/空白）
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/widget-sdk/vendor/rrweb/style.css';
+        document.head.appendChild(link);
         const s = document.createElement('script');
         s.src = '/widget-sdk/vendor/rrweb/rrweb.umd.min.js';
         s.onload = resolve;

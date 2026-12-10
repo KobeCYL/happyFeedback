@@ -492,15 +492,19 @@ async function startReplay(pane, fb) {
         if (fb.viewport?.w) {
             try { pane.querySelector('.replayer-wrapper').style.width = fb.viewport.w + 'px'; } catch (e) {}
         }
-        // 🖱️ 鼠标轨迹可视化：提取 mousemove 点画成路径线叠加在回放画面上
+        // 🖱️ 鼠标轨迹可视化：mousemove 点（坐标+相对时间），回放时轨迹线随播放动态生长
         const tracePts = [];
         events.forEach(e => {
             if (e.type === 3 && e.data && e.data.source === 1 && Array.isArray(e.data.positions)) {
                 e.data.positions.forEach(p => {
-                    if (p.x > 0 && p.y > 0) tracePts.push(Math.round(p.x) + ',' + Math.round(p.y));
+                    if (p.x > 0 && p.y > 0) {
+                        const tRel = e.timestamp ? e.timestamp - (events[0]?.timestamp || 0) : 0;
+                        tracePts.push({ x: Math.round(p.x), y: Math.round(p.y), t: Math.max(0, tRel) });
+                    }
                 });
             }
         });
+        let traceSvg = null, playedLine = null, cursorDot = null;
         if (tracePts.length > 1) {
             // 插入 rrweb wrapper 内部：与重建页面同坐标系（页面坐标 → 显示位置精确对应），
             // 且随 zoom/缩放容器一起变换，不会漂移
@@ -511,13 +515,37 @@ async function startReplay(pane, fb) {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('viewBox', '0 0 ' + pageW + ' ' + pageH);
             svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9999;';
-            svg.innerHTML = '<polyline points="' + tracePts.join(' ') + '" fill="none" stroke="rgba(91,108,255,.8)" stroke-width="' + Math.round(pageW / 300) + '" stroke-linejoin="round" stroke-linecap="round"/>' +
-                tracePts.filter((_, i) => i % 3 === 0).map(pt => {
-                    const c = pt.split(',');
-                    return '<circle cx="' + c[0] + '" cy="' + c[1] + '" r="' + Math.round(pageW / 180) + '" fill="rgba(91,108,255,.55)"/>';
-                }).join('');
+            const sw2 = Math.max(2, Math.round(pageW / 260));
+            // 全路径（浅色细线，静止参考）
+            const ptsStr = tracePts.map(p => p.x + ',' + p.y).join(' ');
+            svg.innerHTML = '<polyline points="' + ptsStr + '" fill="none" stroke="rgba(91,108,255,.35)" stroke-width="' + Math.max(1, sw2 - 2) + '" stroke-linejoin="round" stroke-linecap="round"/>' +
+                '<polyline class="fd-played-path" points="" fill="none" stroke="rgba(56,199,255,.95)" stroke-width="' + sw2 + '" stroke-linejoin="round" stroke-linecap="round"/>' +
+                '<circle class="fd-cursor-dot" r="' + Math.round(pageW / 140) + '" fill="#38c7ff" stroke="#fff" stroke-width="' + Math.max(1, Math.round(pageW / 500)) + '" style="display:none"/>';
             wrap.appendChild(svg);
+            traceSvg = svg;
+            playedLine = svg.querySelector('.fd-played-path');
+            cursorDot = svg.querySelector('.fd-cursor-dot');
         }
+        // 播放进度 → 轨迹线动态生长 + 光标位置（tick 内每 400ms 刷新）
+        pane.__rpTraceTick = () => {
+            if (!traceSvg || !tracePts.length) return;
+            let ms = 0;
+            try { ms = pane.__replayer.getCurrentTime ? pane.__replayer.getCurrentTime() : 0; } catch (e) {}
+            const passed = tracePts.filter(p => p.t <= ms);
+            if (playedLine) {
+                playedLine.setAttribute('points', passed.map(p => p.x + ',' + p.y).join(' '));
+            }
+            if (cursorDot) {
+                const cur = passed.length ? passed[passed.length - 1] : null;
+                if (cur) {
+                    cursorDot.setAttribute('cx', cur.x);
+                    cursorDot.setAttribute('cy', cur.y);
+                    cursorDot.style.display = '';
+                } else {
+                    cursorDot.style.display = 'none';
+                }
+            }
+        };
         // 画面自适应：rrweb iframe 按宿主页面原始尺寸渲染（可能 1400+px 宽），
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。
         const fitReplay = () => {
@@ -606,11 +634,13 @@ async function startReplay(pane, fb) {
             const p = document.querySelector('[data-pane="replay"]');
             if (!p || !p.isConnected) { clearInterval(window.__fbReplayTick); return; }
             const rp = p.__replayer;
-            if (!rp || p.__rpPlaying !== true) return;
+            if (!rp) return;
+            if (p.__rpPlaying !== true) return;
             const total = Math.max(1, (p.__rpLastMs || 0) - (p.__rpFirstMs || 0));
             const t = typeof rp.getCurrentTime === 'function' ? (rp.getCurrentTime() || 0) : 0;
             const timeEl = p.querySelector('.fd-rp-time');
             if (timeEl) timeEl.textContent = (Math.min(t, total) / 1000).toFixed(1) + 's';
+            if (typeof p.__rpTraceTick === 'function') p.__rpTraceTick();   // 轨迹线随播放生长
         }, 400);
         speedSel.addEventListener('change', () => { try { replayer.setSpeed(Number(speedSel.value)); } catch (e) {} });
     } catch (e) {

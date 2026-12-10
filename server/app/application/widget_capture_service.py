@@ -171,6 +171,15 @@ def sanitize_diagnostics(payload: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(payload, dict):
         return None
     cleaned: Dict[str, Any] = {}
+    # 录制引擎自诊断（rrweb 加载/启动状态——排查"没有回放"的直接证据）
+    rrweb_diag = payload.get("rrweb")
+    if isinstance(rrweb_diag, dict):
+        cleaned["rrweb"] = {
+            "loaded": bool(rrweb_diag.get("loaded")),
+            "started": bool(rrweb_diag.get("started")),
+            "error": str(rrweb_diag.get("error") or "")[:120] or None,
+            "segments": int(rrweb_diag.get("segments") or 0),
+        }
     net = _clean_net(payload.get("net"))
     if net:
         cleaned["net"] = net

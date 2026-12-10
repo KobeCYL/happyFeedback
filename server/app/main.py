@@ -79,9 +79,12 @@ def create_app() -> FastAPI:
 
         @app.middleware("http")
         async def sdk_no_cache(request, call_next):
-            """SDK 文件禁强缓存：发新版后宿主页面无需强刷即可拿到（revalidate 304/200）"""
+            """SDK/后台 HTML 禁强缓存：发新版后无需强刷即可拿到（revalidate 304/200）"""
             resp = await call_next(request)
-            if request.url.path.startswith("/widget-sdk/") and request.url.path.endswith(".js"):
+            path = request.url.path
+            if path.startswith("/widget-sdk/") and (path.endswith(".js") or path.endswith(".css")):
+                resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            elif path == "/admin" or path == "/admin/" or path.startswith("/admin/js/") or path.startswith("/admin/css/"):
                 resp.headers["Cache-Control"] = "no-cache, must-revalidate"
             return resp
 

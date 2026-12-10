@@ -33,6 +33,7 @@
   var manualMode = false;      // 手动监测：不淘汰，100% 覆盖所选时段
   var frozenSegments = null;   // stopManual 后固化的完整段（提交优先用）
   var frozenMeta = null;
+  var _rrwebError = null;      // 录制启动失败原因（可诊断：后台可见）
 
   function redact(text) {
     if (!text) return text;
@@ -50,6 +51,10 @@
     loadRrweb().then(function () {
       if (!window.rrweb || typeof window.rrweb.record !== 'function') return;
       try {
+        if (!window.rrweb || typeof window.rrweb.record !== 'function') {
+          _rrwebError = _rrwebError || 'rrweb global missing after load';
+          return;
+        }
         window.rrweb.record({
           emit: onEvent,
           checkoutEveryNms: SEG_MS,               // 每 10s 强制完整快照 → 每段自含起点，
@@ -59,7 +64,7 @@
           blockSelector: '[data-fw-ignore]',      // 反馈面板自己不入镜
           slimDOMOptions: { script: true, comment: true }, // 裁剪噪音
         });
-      } catch (e) { /* 录制失败不影响页面 */ }
+      } catch (e) { _rrwebError = 'record error: ' + String(e && e.message || e).slice(0, 120); /* 录制失败不影响页面 */ }
     });
   }
 
@@ -77,8 +82,14 @@
       }
       var s = document.createElement('script');
       s.src = origin.replace(/\/+$/, '') + '/widget-sdk/vendor/rrweb/rrweb.umd.min.js?v=2.3.1';
-      s.onload = function () { resolve(); };
-      s.onerror = function () { resolve(); }; // 加载失败：无录制，诊断仍可用
+      s.onload = function () {
+        if (!window.rrweb) _rrwebError = 'rrweb script loaded but global missing';
+        resolve();
+      };
+      s.onerror = function () {
+        _rrwebError = 'rrweb script load failed: ' + (origin.replace(/\/+$/, '') + '/widget-sdk/vendor/rrweb/rrweb.umd.min.js');
+        resolve();
+      }; // 加载失败：无录制，诊断仍可用
       document.head.appendChild(s);
     });
   }
@@ -217,6 +228,7 @@
         recording: recordingPayload,
         diagnostics: {
           version: 1,
+          rrweb: { loaded: !!window.rrweb, started: recording, error: _rrwebError, segments: segments.length },
           net: netLog.slice(),
           console: consoleLog.slice(),
           storage: {

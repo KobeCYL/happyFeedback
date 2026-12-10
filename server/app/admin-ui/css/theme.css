@@ -416,3 +416,4 @@ tbody tr:last-child td { border-bottom: none !important; }
 .fd-anc-sep { color: #c9cdde; }
 .fd-elem-html { margin: 8px 0 0; padding: 8px 10px; background: #f7f8fa; border: 1px solid #e5e6eb; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: #1f2329; white-space: pre-wrap; word-break: break-all; line-height: 1.5; max-height: 120px; overflow-y: auto; }
 .fd-rec-warning { background: #FFFBEB; border: 1px solid #F2D598; color: #8a6116; border-radius: 8px; padding: 8px 12px; font-size: 12px; line-height: 1.6; margin-bottom: 10px; }
+.fd-rec-ok { background: #f0f9ff; border-color: #7dd3fc; color: #0369a1; }

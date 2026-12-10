@@ -201,7 +201,7 @@ export async function showDetailModal(id, onSaved) {
     if (fb.hasScreenshot) panes.push({ key: 'shot', icon: '📸', label: '截图', html: '<div id="wfShotBox" class="fd-pane-inner" style="text-align:center;background:#f2f3f5;border-radius:8px;padding:8px"><span style="color:#86909c;font-size:12px">截图加载中…</span></div>' });
     panes.push({ key: 'traj', icon: '🖱️', label: `轨迹(${fb.trajectory?.events?.length || 0})`, html: renderTrajectory(fb) });
     if (fb.diagnostics?.net?.length) panes.push({ key: 'net', icon: '🌐', label: `网络(${fb.diagnostics.net.length})`, html: renderNetPane(fb.diagnostics.net) });
-    if (fb.diagnostics?.storage) panes.push({ key: 'storage', icon: '💾', label: '存储', html: renderStoragePane(fb.diagnostics.storage) });
+    if (fb.diagnostics?.storage) panes.push({ key: 'storage', icon: '💾', label: '存储', html: renderStoragePane(fb.diagnostics.storage, fb.diagnostics.rrweb) });
     panes.push({ key: 'beh', icon: '📜', label: `行为流(${fb.behaviorEvents?.length || 0})`, html: renderBehavior(fb) });
     if (fb.hostDiagnostics?.length) panes.push({ key: 'host', icon: '🖥️', label: `后端(${fb.hostDiagnostics.length})`, html: renderHostPane(fb.hostDiagnostics) });
     panes.push({ key: 'reward', icon: '💰', label: '奖励', html: renderRewardEvents(fb) });
@@ -620,7 +620,8 @@ function renderNetPane(net) {
 }
 
 // ---- 💾 存储快照面板 ----
-function renderStoragePane(storage) {
+function renderStoragePane(storage, rrwebDiag) {
+    const rr = rrwebDiag || null;
     const block = (title, obj) => {
         const keys = Object.keys(obj || {});
         const rows = keys.length
@@ -628,7 +629,9 @@ function renderStoragePane(storage) {
             : '<div style="color:#86909c;font-size:12px">空</div>';
         return `<div class="fd-st-block"><div class="wf-section-title" style="margin-top:6px">${title}（${keys.length}）</div>${rows}</div>`;
     };
+    const rrBlock = rr ? `<div class="fd-rec-warning${rr.error ? '' : ' fd-rec-ok'}">🎬 录制引擎自诊断：${rr.error ? '加载/启动失败 — ' + escapeHtml(rr.error) : '正常（' + (rr.segments || 0) + ' 段）'}</div>` : '';
     return `<div class="fd-pane-inner">
+        ${rrBlock}
         ${block('📦 localStorage', storage.local)}
         ${block('📦 sessionStorage', storage.session)}
         ${block('🍪 cookie', storage.cookie)}

@@ -81,8 +81,26 @@ WIDGET_SCREENSHOT_ENABLED=true uvicorn app.main:app --port 8700
 
 ## AI 修复闭环
 
+任何支持 MCP 的编程器（ZCode / Claude Code / Codex / Cursor）都能接入，
+**协议级兼容已验证**（stdio JSON-RPC：initialize → tools/list → tools/call）。
+
+### 全流程闭环
+
+```
+① 接入：任意网站加一行 <script>（见上方快速开始）
+② 反馈：用户圈选元素+提交（自动带轨迹/回放/截图）
+③ 分诊：后台点「▶ 开始修复」→ 状态【修复中】（人工标记，不自动触发 AI）
+④ AI 修复：在目标项目仓库启动你的编程器（已配 MCP）→ 对 AI 说：
+   「处理 my-app 修复中的 P1 反馈」→ AI 自动：
+     list_feedbacks 拉清单 → get_feedback 读轨迹/圈选元素/回放
+     → 在仓库源码定位修复 → update_feedback 回写【修复完】+修复说明
+⑤ 验收：后台点「开发验收✓」「测试验收✓」→ 状态自动【验收完】闭环
+```
+
+### 接入步骤
+
 1. `.env` 设置 `WIDGET_AGENT_KEY=<随机长串>`
-2. MCP 配置加入你的编程器（ZCode/Claude Code/Codex 通用 stdio）：
+2. MCP 配置加入你的编程器（三端通用 stdio 格式，协议级兼容已验证）：
 
 ```json
 {
@@ -97,7 +115,14 @@ WIDGET_SCREENSHOT_ENABLED=true uvicorn app.main:app --port 8700
 ```
 
 3. 对 AI 说"处理 my-app 的 P1 反馈"——它按 `skills/feedback-triage/SKILL.md` 剧本批量拉取、
-   读轨迹与行为流定位代码、修复验证后回写 `resolved`。
+   读轨迹与行为流定位代码、修复验证后回写【修复完】。
+   内容含「测试/验证」关键词的自测数据，AI 按 SKILL.md 规则自动跳过。
+
+### 7 个 MCP 工具（协议级测试通过）
+
+`list_feedbacks`（按角色/状态/关键词过滤）· `get_feedback`（轨迹+圈选元素+HTML）·
+`get_stats`（统计/高频榜）· `get_dashboard`（看板）· `submit_fix_report`（AI 修复报告）·
+`update_feedback`（状态回写）· `export_feedbacks`（JSONL 批量导出）
 
 ## 奖励回调协议 v1
 

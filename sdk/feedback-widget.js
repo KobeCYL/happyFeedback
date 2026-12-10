@@ -39,7 +39,7 @@
     try { return new URL(script.src).origin; } catch (e) { return location.origin; }
   }
 
-  var SDK_VERSION = '1.2.1';  // 模块级：buildPayload 上报与对外 version 共用（勿在闭包外引用字面量）
+  var SDK_VERSION = '1.2.2';  // 模块级：buildPayload 上报与对外 version 共用（勿在闭包外引用字面量）
   var cfg = {
     projectKey: attr('data-project-key', ''),
     apiBase: String(attr('data-api-base', '') || deriveApiBase()).replace(/\/+$/, ''),
@@ -751,7 +751,7 @@
     if (window.__fbHeavy) return;
     window.__fbHeavy = true;
     state.traceId = (state.sessionId || 'sess') + '-' + Date.now().toString(36);
-    loadScriptOnce(cfg.apiBase + '/widget-sdk/feedback-recorder.js?v=1.2').then(function () {
+    loadScriptOnce(cfg.apiBase + '/widget-sdk/feedback-recorder.js?v=1.3').then(function () {
       if (window.__fbRecorder && window.__fbRecorder.start) window.__fbRecorder.start(cfg.apiBase);
       showCaptureButton();
     });

@@ -878,6 +878,26 @@
           logging: false,
           useCORS: true,
         }, opts)).then(function (canvas) {
+          // 鼠标轨迹线画进截图（蓝色折线+起点圈，与红框标注同一坐标系）
+          var trace = (window.__fbRecorder && window.__fbRecorder.getMouseTrace) ? window.__fbRecorder.getMouseTrace() : [];
+          if (trace.length > 1) {
+            var ctx = canvas.getContext('2d');
+            var sc = canvas.width / Math.max(1, window.innerWidth);
+            ctx.strokeStyle = 'rgba(91,108,255,0.85)';
+            ctx.lineWidth = Math.max(3, Math.round(6 * sc));
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            trace.forEach(function (p, i) {
+              var x = p.x * sc, y = p.y * sc;
+              if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+            var s0 = trace[0];
+            ctx.fillStyle = 'rgba(91,108,255,0.9)';
+            ctx.beginPath();
+            ctx.arc(s0.x * sc, s0.y * sc, Math.max(6, Math.round(10 * sc)), 0, Math.PI * 2);
+            ctx.fill();
+          }
           return canvas.toDataURL('image/jpeg', 0.5);
         });
       };

@@ -488,6 +488,10 @@ async function startReplay(pane, fb) {
         pane.__replayer = replayer;
         pane.__rpFirstMs = events[0]?.timestamp || 0;
         pane.__rpLastMs = events[events.length - 1]?.timestamp || 0;
+        // 回放布局与录制一致：wrapper 固定为录制视口宽（响应式页面不再重排 → 坐标 1:1 对应）
+        if (fb.viewport?.w) {
+            try { pane.querySelector('.replayer-wrapper').style.width = fb.viewport.w + 'px'; } catch (e) {}
+        }
         // 🖱️ 鼠标轨迹可视化：提取 mousemove 点画成路径线叠加在回放画面上
         const tracePts = [];
         events.forEach(e => {
@@ -498,17 +502,21 @@ async function startReplay(pane, fb) {
             }
         });
         if (tracePts.length > 1) {
+            // 插入 rrweb wrapper 内部：与重建页面同坐标系（页面坐标 → 显示位置精确对应），
+            // 且随 zoom/缩放容器一起变换，不会漂移
+            const wrap = stage.querySelector('.replayer-wrapper');
+            if (!wrap) return;
             const pageW = fb.viewport?.w || 1426;
             const pageH = fb.viewport?.h || 806;
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('viewBox', '0 0 ' + pageW + ' ' + pageH);
-            svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:60;';
+            svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9999;';
             svg.innerHTML = '<polyline points="' + tracePts.join(' ') + '" fill="none" stroke="rgba(91,108,255,.8)" stroke-width="' + Math.round(pageW / 300) + '" stroke-linejoin="round" stroke-linecap="round"/>' +
                 tracePts.filter((_, i) => i % 3 === 0).map(pt => {
                     const c = pt.split(',');
                     return '<circle cx="' + c[0] + '" cy="' + c[1] + '" r="' + Math.round(pageW / 180) + '" fill="rgba(91,108,255,.55)"/>';
                 }).join('');
-            pane.querySelector('.fd-replay-stage').appendChild(svg);
+            wrap.appendChild(svg);
         }
         // 画面自适应：rrweb iframe 按宿主页面原始尺寸渲染（可能 1400+px 宽），
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。

@@ -242,6 +242,22 @@
     });
   }
 
+  // 提取鼠标移动轨迹点（页面视口坐标，供截图上画轨迹线）
+  function getMouseTrace() {
+    const pts = [];
+    for (const seg of segments) {
+      for (const ev of seg.events) {
+        if (ev.type === 3 && ev.data && ev.data.source === 1 && Array.isArray(ev.data.positions)) {
+          for (const pos of ev.data.positions) {
+            if (pos.x > 0 && pos.y > 0) pts.push({ x: Math.round(pos.x), y: Math.round(pos.y) });
+          }
+        }
+      }
+    }
+    return pts;
+  }
+
   window.__fbRecorder = { start: start, onApi: onApi, onConsole: onConsole, collect: collect,
-                          startManual: startManual, stopManual: stopManual, manualActive: manualActive };
+                          startManual: startManual, stopManual: stopManual, manualActive: manualActive,
+                          getMouseTrace: getMouseTrace };
 })();

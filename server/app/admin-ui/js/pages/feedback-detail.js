@@ -488,6 +488,28 @@ async function startReplay(pane, fb) {
         pane.__replayer = replayer;
         pane.__rpFirstMs = events[0]?.timestamp || 0;
         pane.__rpLastMs = events[events.length - 1]?.timestamp || 0;
+        // 🖱️ 鼠标轨迹可视化：提取 mousemove 点画成路径线叠加在回放画面上
+        const tracePts = [];
+        events.forEach(e => {
+            if (e.type === 3 && e.data && e.data.source === 1 && Array.isArray(e.data.positions)) {
+                e.data.positions.forEach(p => {
+                    if (p.x > 0 && p.y > 0) tracePts.push(Math.round(p.x) + ',' + Math.round(p.y));
+                });
+            }
+        });
+        if (tracePts.length > 1) {
+            const pageW = fb.viewport?.w || 1426;
+            const pageH = fb.viewport?.h || 806;
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('viewBox', '0 0 ' + pageW + ' ' + pageH);
+            svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:60;';
+            svg.innerHTML = '<polyline points="' + tracePts.join(' ') + '" fill="none" stroke="rgba(91,108,255,.8)" stroke-width="' + Math.round(pageW / 300) + '" stroke-linejoin="round" stroke-linecap="round"/>' +
+                tracePts.filter((_, i) => i % 3 === 0).map(pt => {
+                    const c = pt.split(',');
+                    return '<circle cx="' + c[0] + '" cy="' + c[1] + '" r="' + Math.round(pageW / 180) + '" fill="rgba(91,108,255,.55)"/>';
+                }).join('');
+            pane.querySelector('.fd-replay-stage').appendChild(svg);
+        }
         // 画面自适应：rrweb iframe 按宿主页面原始尺寸渲染（可能 1400+px 宽），
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。
         const fitReplay = () => {

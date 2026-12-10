@@ -492,19 +492,23 @@ async function startReplay(pane, fb) {
         if (fb.viewport?.w) {
             try { pane.querySelector('.replayer-wrapper').style.width = fb.viewport.w + 'px'; } catch (e) {}
         }
-        // 🖱️ 鼠标轨迹可视化：mousemove 点（坐标+相对时间），回放时轨迹线随播放动态生长
-        const tracePts = [];
+        // 🖱️ 鼠标轨迹可视化：mousemove 点（坐标+相对时间）+ 点击时刻（涟漪标记）。
+        // 只显示已播放部分（随播放动态生长），不做全路径预展示。
+        const tracePts = [];   // {x, y, t}
+        const clickPts = [];   // {x, y, t}
         events.forEach(e => {
-            if (e.type === 3 && e.data && e.data.source === 1 && Array.isArray(e.data.positions)) {
-                e.data.positions.forEach(p => {
-                    if (p.x > 0 && p.y > 0) {
-                        const tRel = e.timestamp ? e.timestamp - (events[0]?.timestamp || 0) : 0;
-                        tracePts.push({ x: Math.round(p.x), y: Math.round(p.y), t: Math.max(0, tRel) });
-                    }
+            if (e.type !== 3 || !e.data) return;
+            const tRel = Math.max(0, (e.timestamp || 0) - (events[0]?.timestamp || 0));
+            if (e.data.source === 1 && Array.isArray(e.data.positions)) {
+                e.data.positions.forEach(pp => {
+                    if (pp.x > 0 && pp.y > 0) tracePts.push({ x: Math.round(pp.x), y: Math.round(pp.y), t: tRel });
                 });
             }
+            if (e.data.source === 2 && e.data.type && String(e.data.type).toLowerCase().includes('click') && e.data.x && e.data.y) {
+                clickPts.push({ x: Math.round(e.data.x), y: Math.round(e.data.y), t: tRel });
+            }
         });
-        let traceSvg = null, playedLine = null, cursorDot = null;
+        let traceSvg = null, playedPath = null, cursorDot = null;
         if (tracePts.length > 1) {
             // 插入 rrweb wrapper 内部：与重建页面同坐标系（页面坐标 → 显示位置精确对应），
             // 且随 zoom/缩放容器一起变换，不会漂移
@@ -515,26 +519,50 @@ async function startReplay(pane, fb) {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('viewBox', '0 0 ' + pageW + ' ' + pageH);
             svg.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:9999;';
-            const sw2 = Math.max(2, Math.round(pageW / 260));
-            // 全路径（浅色细线，静止参考）
-            const ptsStr = tracePts.map(p => p.x + ',' + p.y).join(' ');
-            svg.innerHTML = '<polyline points="' + ptsStr + '" fill="none" stroke="rgba(91,108,255,.35)" stroke-width="' + Math.max(1, sw2 - 2) + '" stroke-linejoin="round" stroke-linecap="round"/>' +
-                '<polyline class="fd-played-path" points="" fill="none" stroke="rgba(56,199,255,.95)" stroke-width="' + sw2 + '" stroke-linejoin="round" stroke-linecap="round"/>' +
-                '<circle class="fd-cursor-dot" r="' + Math.round(pageW / 140) + '" fill="#38c7ff" stroke="#fff" stroke-width="' + Math.max(1, Math.round(pageW / 500)) + '" style="display:none"/>';
+            const sw2 = Math.max(3, Math.round(pageW / 200));
+            // 只建已播放路径（动态生长）+ 光标点；点击涟漪播放越过时动态添加
+            svg.innerHTML = '<path class="fd-played-path" fill="none" stroke="rgba(56,199,255,.95)" stroke-width="' + sw2 + '" stroke-linejoin="round" stroke-linecap="round"/>' +
+                '<circle class="fd-cursor-dot" r="' + Math.round(pageW / 120) + '" fill="#38c7ff" stroke="#fff" stroke-width="' + Math.max(1, Math.round(pageW / 500)) + '" style="display:none"/>';
             wrap.appendChild(svg);
             traceSvg = svg;
-            playedLine = svg.querySelector('.fd-played-path');
+            playedPath = svg.querySelector('.fd-played-path');
             cursorDot = svg.querySelector('.fd-cursor-dot');
         }
-        // 播放进度 → 轨迹线动态生长 + 光标位置（tick 内每 400ms 刷新）
+        // 平滑曲线（Catmull-Rom → bezier），轨迹连贯不生硬
+        const smoothTracePath = (pts) => {
+            if (!pts.length) return '';
+            if (pts.length === 1) return 'M' + pts[0].x + ',' + pts[0].y;
+            let d = 'M' + pts[0].x + ',' + pts[0].y;
+            for (let i = 0; i < pts.length - 1; i++) {
+                const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+                const c1x = p1.x + (p2.x - p0.x) / 6, c1y = p1.y + (p2.y - p0.y) / 6;
+                const c2x = p2.x - (p3.x - p1.x) / 6, c2y = p2.y - (p3.y - p1.y) / 6;
+                d += ' C' + c1x.toFixed(1) + ',' + c1y.toFixed(1) + ' ' + c2x.toFixed(1) + ',' + c2y.toFixed(1) + ' ' + p2.x + ',' + p2.y;
+            }
+            return d;
+        };
+        // 点击涟漪标记（播放越过点击时刻时触发扩散动画）
+        const firedClicks = new Set();
+        const spawnRipple = (cp) => {
+            const key = cp.x + ',' + cp.y + ',' + cp.t;
+            if (firedClicks.has(key)) return;
+            firedClicks.add(key);
+            const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            c.setAttribute('cx', cp.x); c.setAttribute('cy', cp.y);
+            c.setAttribute('fill', 'none');
+            c.setAttribute('stroke', '#ffb84d');
+            c.setAttribute('stroke-width', Math.max(2, Math.round(pageW / 350)));
+            c.classList.add('fd-click-ripple');
+            traceSvg.appendChild(c);
+            setTimeout(() => c.remove(), 1600);
+        };
+        // 播放进度 → 已播轨迹平滑生长 + 光标位置 + 点击涟漪（tick 每 400ms 刷新）
         pane.__rpTraceTick = () => {
-            if (!traceSvg || !tracePts.length) return;
+            if (!traceSvg) return;
             let ms = 0;
             try { ms = pane.__replayer.getCurrentTime ? pane.__replayer.getCurrentTime() : 0; } catch (e) {}
             const passed = tracePts.filter(p => p.t <= ms);
-            if (playedLine) {
-                playedLine.setAttribute('points', passed.map(p => p.x + ',' + p.y).join(' '));
-            }
+            if (playedPath) playedPath.setAttribute('d', smoothTracePath(passed));
             if (cursorDot) {
                 const cur = passed.length ? passed[passed.length - 1] : null;
                 if (cur) {
@@ -545,6 +573,7 @@ async function startReplay(pane, fb) {
                     cursorDot.style.display = 'none';
                 }
             }
+            clickPts.filter(cp => cp.t <= ms).forEach(cp => spawnRipple(cp));
         };
         // 画面自适应：rrweb iframe 按宿主页面原始尺寸渲染（可能 1400+px 宽），
         // 不缩放会把控制条挤出面板可视区。scale 到 stage 宽度，等比缩小整体可见。

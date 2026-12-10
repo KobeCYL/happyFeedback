@@ -432,3 +432,8 @@ tbody tr:last-child td { border-bottom: none !important; }
     position: relative;
 }
 .fd-replay-stage .replayer-wrapper { position: relative; flex: none; background: #fff; }
+.fd-click-ripple { animation: fdRipple 1.4s ease-out forwards; }
+@keyframes fdRipple {
+    from { r: 8; opacity: 1; }
+    to { r: 60; opacity: 0; }
+}
